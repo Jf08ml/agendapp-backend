@@ -5,6 +5,7 @@ import { sendTextMessage } from "./metaApiService.js";
 import { claudeTools, executeTool } from "../chatbot/toolRegistry.js";
 import WaBotMessage from "../models/waBotMessageModel.js";
 import { logOutboundMessage } from "./platformInboxService.js";
+import { withBillingAlert } from "./anthropicBillingAlert.js";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -170,7 +171,7 @@ export async function processAdminCommand(org, messageBody) {
       i === claudeTools.length - 1 ? { ...t, cache_control: { type: "ephemeral" } } : t
     );
 
-    const response = await anthropic.messages.create({
+    const response = await withBillingAlert("agente admin por WhatsApp", anthropic.messages.create({
       model: MODEL,
       max_tokens: MAX_TOKENS,
       // Haiku 4.5 no piensa por defecto sin budget_tokens — este disabled explícito
@@ -180,7 +181,7 @@ export async function processAdminCommand(org, messageBody) {
       system: [{ type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } }],
       tools: toolsWithCache,
       messages: currentMessages,
-    });
+    }));
 
     inputTokens += response.usage?.input_tokens ?? 0;
     outputTokens += response.usage?.output_tokens ?? 0;
