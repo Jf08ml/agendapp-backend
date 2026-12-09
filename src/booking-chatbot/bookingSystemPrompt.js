@@ -27,14 +27,15 @@ const DEPOSIT_STATUS_TEXT = {
     "VENCIDO: no se pagó a tiempo y el horario se liberó. Ofrécele agendar de nuevo.",
 };
 
+// Prompt del negocio: solo depende de la organización, el canal y el día. Nada
+// de una conversación en particular (número del cliente, reserva o abono en
+// curso) va aquí — eso es buildBookingConversationContext, en otro bloque —
+// porque este texto se cachea y se comparte entre todos los clientes.
 export const buildBookingSystemPrompt = (organization, options = {}) => {
   // channel: "web" (default, con botón de confirmación en el frontend)
   //        | "whatsapp" (sin botón — la confirmación es conversacional vía confirm_reservation)
   const channel = options.channel || "web";
   const isWhatsapp = channel === "whatsapp";
-  // Teléfono desde el que escribe el cliente (solo canal WhatsApp) — se usa como
-  // teléfono de contacto sin pedirlo de nuevo.
-  const clientPhone = options.clientPhone;
   const policy = organization.reservationPolicy || "manual";
   const requiresEmployee = policy === "auto_if_available";
   const identifierField =
@@ -296,8 +297,8 @@ PASO 4 — HORARIO
 
 PASO 5 — DATOS DEL CLIENTE
 ${
-    isWhatsapp && clientPhone
-      ? `- El cliente escribe desde WhatsApp con el número ${clientPhone}. USA ESE NÚMERO como su teléfono de contacto — NO se lo pidas, salvo que él indique explícitamente que la cita es para otra persona con otro número.
+    isWhatsapp
+      ? `- El cliente escribe desde WhatsApp: su número está en DATOS DE ESTA CONVERSACIÓN (al final). USA ESE NÚMERO como su teléfono de contacto — NO se lo pidas, salvo que él indique explícitamente que la cita es para otra persona con otro número.
 - Pide únicamente el nombre completo${identifierField !== "phone" ? ` y su ${identifierLabel}` : ""}.`
       : identifierField === "phone"
       ? `- Pide: nombre completo + número de teléfono.
@@ -367,8 +368,8 @@ ${
 ═══ CONSULTA DE CITAS ═══
 Si el cliente pide ver sus citas, pregunta si tiene algo agendado, o menciona que quiere saber cuándo es su próxima cita:
 1. Si ya tienes su ${identifierLabel} (porque acaba de reservar o lo mencionó antes en la conversación)${
-    isWhatsapp && clientPhone && identifierField === "phone"
-      ? `, o el cliente escribe por WhatsApp desde ${clientPhone} (úsalo automáticamente, sin preguntar)`
+    isWhatsapp && identifierField === "phone"
+      ? `, o el número desde el que escribe por WhatsApp (DATOS DE ESTA CONVERSACIÓN — úsalo automáticamente, sin preguntar)`
       : ""
   }, úsalo directamente.
 2. Si no lo tienes, pídele su ${identifierLabel}.
@@ -387,43 +388,7 @@ Si el cliente pide cambiar, mover, correr o reagendar una cita que YA TIENE agen
 5. Confirma explícitamente con el cliente antes de mover nada: "¿Confirmo el cambio de tu cita a [nueva fecha/hora]?".
 6. Cuando el cliente diga sí, llama reschedule_appointment con el mismo identificador usado en get_my_appointments, el 'id' exacto de la cita, y la nueva fecha/hora. Cada llamada mueve UNA cita: si son varias (ej: "muévelas las dos"), haz una llamada por cada una — cada servicio en su propio horario consecutivo según su duración — y reporta el resultado de cada una.
 7. Si devuelve éxito, confirma el cambio con un resumen breve (servicio, profesional, fecha y hora nueva). Si devuelve error (ej: el horario ya no está disponible), discúlpate y ofrece otro horario con get_available_slots.
-8. CRÍTICO: NUNCA uses prepare_reservation para esto — crearía una cita NUEVA además de la existente, duplicándola. reschedule_appointment es la única forma correcta de mover una cita ya agendada. Y nunca digas que la cita fue movida sin que reschedule_appointment haya devuelto éxito.${
-    isWhatsapp && options.hasConfirmedBooking
-      ? `
-
-✅ ESTADO ACTUAL — YA HAY UNA RESERVA CONFIRMADA en esta conversación (en un turno anterior). Si el cliente sigue escribiendo, NO vuelvas a recolectar servicio/fecha/hora/nombre desde cero asumiendo que todavía falta agendar algo — esa reserva ya quedó agendada. Si sus mensajes no dejan claro qué necesita, pregúntale directamente si quiere agendar algo ADICIONAL/distinto, si tiene una duda, o si ya terminó. Solo repite el flujo completo de reserva si el cliente pide explícitamente una cita nueva o diferente.`
-      : ""
-  }${
-    isWhatsapp && options.pendingReservation
-      ? `
-
-⚠️ ESTADO ACTUAL — HAY UNA RESERVA PREPARADA SIN CONFIRMAR en esta conversación (ya le mostraste el resumen y le preguntaste si confirma):
-${JSON.stringify(options.pendingReservation)}
-- Si el cliente confirma (sí, dale, ok, confirma, hágale), llama confirm_reservation AHORA MISMO. NO llames prepare_reservation de nuevo.
-- Si el cliente cambia algún dato de la reserva, llama prepare_reservation con los datos nuevos.
-- Esta reserva NO está creada todavía — NO digas que está agendada hasta que confirm_reservation devuelva éxito.`
-      : ""
-  }${
-    isWhatsapp && options.pendingDeposit
-      ? `
-
-💳 ESTADO ACTUAL DEL ABONO (${options.pendingDeposit.amountLabel}) de la reserva que ya apartaste en esta conversación — consultado en el sistema ahora mismo:
-${DEPOSIT_STATUS_TEXT[options.pendingDeposit.status] || DEPOSIT_STATUS_TEXT.created}
-Enlace de pago: ${options.pendingDeposit.paymentUrl} (vence ${moment(options.pendingDeposit.expiresAt).tz(timezone).format("h:mm a")})${
-          options.pendingDeposit.transferDetails
-            ? `
-Datos para transferir (dáselos tal cual si los pide; el enlace es para subir la foto del comprobante):
-${options.pendingDeposit.transferDetails}`
-            : ""
-        }
-- Si el cliente pregunta por su pago o su reserva, o dice que ya pagó / ya envió el comprobante, respóndele SOLO según este estado, en una o dos líneas. No uses ${HANDOFF_SENTINEL} para esto.
-${
-          ["failed", "expired"].includes(options.pendingDeposit.status)
-            ? "- Si quiere agendar de nuevo, sigue el flujo normal desde la disponibilidad."
-            : '- NUNCA vuelvas a preparar ni confirmar esta misma reserva: ya existe. Un "sí" del cliente ahora no confirma nada nuevo.'
-        }`
-      : ""
-  }
+8. CRÍTICO: NUNCA uses prepare_reservation para esto — crearía una cita NUEVA además de la existente, duplicándola. reschedule_appointment es la única forma correcta de mover una cita ya agendada. Y nunca digas que la cita fue movida sin que reschedule_appointment haya devuelto éxito.
 
 ═══ CANCELAR UNA CITA EXISTENTE ═══
 Si el cliente pide cancelar/anular una cita que YA TIENE agendada (distinto de simplemente no confirmar una reserva nueva):
@@ -434,4 +399,55 @@ Si el cliente pide cancelar/anular una cita que YA TIENE agendada (distinto de s
 5. Cuando el cliente confirme, llama cancel_appointment con el mismo identificador usado en get_my_appointments y el 'id' exacto de la cita.
 6. Si devuelve éxito, confírmalo con un resumen breve. Si devuelve error, discúlpate y explica brevemente (ej: la cita ya pasó, ya estaba cancelada).
 7. NUNCA digas que la cita fue cancelada sin que cancel_appointment haya devuelto éxito.`;
+};
+
+// Datos de ESTA conversación de WhatsApp: número del cliente y estado de la
+// reserva/abono. Van en un bloque del sistema aparte, fuera de la caché:
+// buildBookingSystemPrompt debe ser idéntico para todos los clientes del negocio
+// durante el día, para que la caché del prompt se comparta entre ellos. Cuando
+// el número del cliente iba dentro, cada conversación reescribía ~17k tokens de
+// caché en cada mensaje (81% del costo del bot de WhatsApp, dic-2026).
+// Web: no hay estado entre turnos fuera del registro de acciones → null.
+export const buildBookingConversationContext = (organization, options = {}) => {
+  if ((options.channel || "web") !== "whatsapp") return null;
+  const timezone = organization.timezone || "America/Bogota";
+  const parts = [];
+
+  if (options.clientPhone) {
+    parts.push(`- Número de WhatsApp del cliente: ${options.clientPhone}`);
+  }
+
+  if (options.hasConfirmedBooking) {
+    parts.push(`✅ ESTADO ACTUAL — YA HAY UNA RESERVA CONFIRMADA en esta conversación (en un turno anterior). Si el cliente sigue escribiendo, NO vuelvas a recolectar servicio/fecha/hora/nombre desde cero asumiendo que todavía falta agendar algo — esa reserva ya quedó agendada. Si sus mensajes no dejan claro qué necesita, pregúntale directamente si quiere agendar algo ADICIONAL/distinto, si tiene una duda, o si ya terminó. Solo repite el flujo completo de reserva si el cliente pide explícitamente una cita nueva o diferente.`);
+  }
+
+  if (options.pendingReservation) {
+    parts.push(`⚠️ ESTADO ACTUAL — HAY UNA RESERVA PREPARADA SIN CONFIRMAR en esta conversación (ya le mostraste el resumen y le preguntaste si confirma):
+${JSON.stringify(options.pendingReservation)}
+- Si el cliente confirma (sí, dale, ok, confirma, hágale), llama confirm_reservation AHORA MISMO. NO llames prepare_reservation de nuevo.
+- Si el cliente cambia algún dato de la reserva, llama prepare_reservation con los datos nuevos.
+- Esta reserva NO está creada todavía — NO digas que está agendada hasta que confirm_reservation devuelva éxito.`);
+  }
+
+  const deposit = options.pendingDeposit;
+  if (deposit) {
+    parts.push(`💳 ESTADO ACTUAL DEL ABONO (${deposit.amountLabel}) de la reserva que ya apartaste en esta conversación — consultado en el sistema ahora mismo:
+${DEPOSIT_STATUS_TEXT[deposit.status] || DEPOSIT_STATUS_TEXT.created}
+Enlace de pago: ${deposit.paymentUrl} (vence ${moment(deposit.expiresAt).tz(timezone).format("h:mm a")})${
+      deposit.transferDetails
+        ? `
+Datos para transferir (dáselos tal cual si los pide; el enlace es para subir la foto del comprobante):
+${deposit.transferDetails}`
+        : ""
+    }
+- Si el cliente pregunta por su pago o su reserva, o dice que ya pagó / ya envió el comprobante, respóndele SOLO según este estado, en una o dos líneas. No uses ${HANDOFF_SENTINEL} para esto.
+${
+      ["failed", "expired"].includes(deposit.status)
+        ? "- Si quiere agendar de nuevo, sigue el flujo normal desde la disponibilidad."
+        : '- NUNCA vuelvas a preparar ni confirmar esta misma reserva: ya existe. Un "sí" del cliente ahora no confirma nada nuevo.'
+    }`);
+  }
+
+  if (!parts.length) return null;
+  return `═══ DATOS DE ESTA CONVERSACIÓN ═══\n${parts.join("\n\n")}`;
 };

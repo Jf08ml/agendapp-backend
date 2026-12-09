@@ -1,5 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { buildBookingSystemPrompt, NO_REPLY_SENTINEL, HANDOFF_SENTINEL } from "./bookingSystemPrompt.js";
+import {
+  buildBookingSystemPrompt,
+  buildBookingConversationContext,
+  NO_REPLY_SENTINEL,
+  HANDOFF_SENTINEL,
+} from "./bookingSystemPrompt.js";
 import {
   bookingClaudeTools,
   bookingClaudeToolsWhatsapp,
@@ -8,6 +13,7 @@ import {
 import { isExplicitConfirmation } from "./tools/reservation.js";
 import { describeToolAction, actionLogPrompt } from "./actionLog.js";
 import { withMessageCacheBreakpoint } from "../utils/claudeCache.js";
+import { withBillingAlert } from "../services/anthropicBillingAlert.js";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -130,11 +136,14 @@ export const processBookingChat = async (organization, messages, options = {}) =
   const channel = options.channel || "web";
   const isWhatsapp = channel === "whatsapp";
 
-  const systemPrompt = buildBookingSystemPrompt(organization, {
+  // Prompt del negocio (cacheado y compartido entre clientes) + datos de esta
+  // conversación en un bloque aparte sin caché — ver buildBookingConversationContext.
+  const systemPrompt = buildBookingSystemPrompt(organization, { channel });
+  const conversationText = buildBookingConversationContext(organization, {
     channel,
     clientPhone: options.clientPhone,
     // Estado entre turnos (WhatsApp): el historial visible es solo texto, así que
-    // el prompt debe declarar explícitamente que hay una reserva preparada sin confirmar.
+    // hay que declarar explícitamente que hay una reserva preparada sin confirmar.
     pendingReservation: isWhatsapp ? options.session?.pendingPayload : null,
     // Señal persistente (no one-shot, a diferencia de session.reservationCreated):
     // ya se confirmó una reserva en algún turno anterior de esta misma conversación.
@@ -202,23 +211,30 @@ export const processBookingChat = async (organization, messages, options = {}) =
   const lastUserText =
     [...messages].reverse().find((m) => m.role === "user" && typeof m.content === "string")?.content || "";
 
+  // WhatsApp: entre un mensaje y otro (de ese cliente o de otro del mismo negocio)
+  // suelen pasar más de 5 min, así que la caché de 5 min vencía y casi cada turno
+  // reescribía tools + prompt. La de 1 h cuesta 2x escribirla (vs 1,25x) pero se
+  // lee casi siempre. Web: los turnos llegan con segundos de diferencia → 5 min.
+  // Orden obligatorio: las entradas de 1 h van antes que las de 5 min (tools →
+  // system → el punto móvil de los mensajes, que se queda en 5 min).
+  const promptCache = isWhatsapp ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
   const toolsWithCache = baseTools.map((t, i) =>
-    i === baseTools.length - 1
-      ? { ...t, cache_control: { type: "ephemeral" } }
-      : t
+    i === baseTools.length - 1 ? { ...t, cache_control: promptCache } : t
   );
 
-  // El registro de acciones va en un bloque aparte, DESPUÉS del prompt cacheado:
-  // cambia cada turno y no debe invalidar la caché del prompt.
+  // Los datos de esta conversación y el registro de acciones van en bloques aparte,
+  // DESPUÉS del prompt cacheado: cambian por cliente y por turno, y no deben
+  // invalidar la caché del prompt.
   const actionLogText = actionLogPrompt(options.actionLog);
   const system = [
-    { type: "text", text: systemPrompt, cache_control: { type: "ephemeral" } },
+    { type: "text", text: systemPrompt, cache_control: promptCache },
+    ...(conversationText ? [{ type: "text", text: conversationText }] : []),
     ...(actionLogText ? [{ type: "text", text: actionLogText }] : []),
   ];
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     rounds = round + 1;
-    const response = await anthropic.messages.create({
+    const response = await withBillingAlert(`asistente de reservas (${channel})`, anthropic.messages.create({
       model: MODEL,
       max_tokens: MAX_TOKENS,
       // Sonnet 5.5 rechaza { type: "disabled" } (400): between_tools es su nivel
@@ -229,7 +245,7 @@ export const processBookingChat = async (organization, messages, options = {}) =
       system,
       tools: toolsWithCache,
       messages: withMessageCacheBreakpoint(currentMessages),
-    });
+    }));
 
     inputTokens += response.usage?.input_tokens ?? 0;
     outputTokens += response.usage?.output_tokens ?? 0;

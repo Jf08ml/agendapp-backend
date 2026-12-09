@@ -36,9 +36,12 @@ config({ path: `.env.${process.env.NODE_ENV || "development"}` });
 
 const DAYS = Number(process.argv[process.argv.length - 1]) || 30;
 
-// USD por millón de tokens (escritura de caché = 1,25x input, lectura = 0,1x)
+// USD por millón de tokens. Escritura de caché = 1,25x input (5 min) o 2x (1 h);
+// lectura = 0,1x, salvo Sonnet 5.5 (0,05x = $0,10). Desde dic-2026 el asistente de
+// reservas por WhatsApp cachea el prompt 1 h ($4/M al escribir) y ChatLog no separa
+// las escrituras por TTL: para WhatsApp esta cifra subestima un poco la escritura.
 const PRICES = {
-  "claude-sonnet-5-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
   "claude-haiku-4-5": { input: 1, output: 5, cacheWrite: 1.25, cacheRead: 0.1 },
 };
 const BOOKING_MODEL = "claude-sonnet-5-5";

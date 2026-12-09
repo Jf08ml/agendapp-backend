@@ -13,6 +13,7 @@
  */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { withBillingAlert } from "../anthropicBillingAlert.js";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -89,7 +90,7 @@ export async function extractReceiptData({ imageBase64, mimeType, expected = {} 
     ? `Se espera un pago de aproximadamente ${expected.amount} ${expected.currency || ""}.`
     : "";
 
-  const response = await anthropic.messages.create({
+  const response = await withBillingAlert("validador de comprobantes", anthropic.messages.create({
     model: MODEL,
     max_tokens: 1024,
     tools: [EXTRACT_TOOL],
@@ -113,7 +114,7 @@ export async function extractReceiptData({ imageBase64, mimeType, expected = {} 
         ],
       },
     ],
-  });
+  }));
 
   const toolUse = response.content.find((b) => b.type === "tool_use");
   const data = toolUse?.input || {};

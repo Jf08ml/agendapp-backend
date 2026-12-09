@@ -8,6 +8,7 @@ import Organization from "../models/organizationModel.js";
 import { markOnboardingMilestone } from "../utils/onboardingMilestones.js";
 import { describeAdminToolAction, actionLogPrompt } from "../booking-chatbot/actionLog.js";
 import { withMessageCacheBreakpoint } from "../utils/claudeCache.js";
+import { withBillingAlert } from "../services/anthropicBillingAlert.js";
 import { getServiceSuggestions, LARGE_DENOMINATION_CURRENCIES } from "../utils/verticalCatalogs.js";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -303,7 +304,7 @@ export const processChat = async (organization, user, messages, { actionLog = []
       i === claudeTools.length - 1 ? { ...t, cache_control: { type: "ephemeral" } } : t
     );
 
-    const response = await anthropic.messages.create({
+    const response = await withBillingAlert("asistente del panel", anthropic.messages.create({
       model: MODEL,
       max_tokens: MAX_TOKENS,
       // Haiku 4.5 no piensa por defecto sin budget_tokens — este disabled explícito
@@ -313,7 +314,7 @@ export const processChat = async (organization, user, messages, { actionLog = []
       system,
       tools: toolsWithCache,
       messages: withMessageCacheBreakpoint(currentMessages),
-    });
+    }));
 
     inputTokens += response.usage?.input_tokens ?? 0;
     outputTokens += response.usage?.output_tokens ?? 0;
