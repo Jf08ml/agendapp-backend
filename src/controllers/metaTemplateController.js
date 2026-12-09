@@ -107,7 +107,16 @@ export async function handleUpdateTemplate(req, res) {
 
     sendResponse(res, 200, result, "Plantilla actualizada — Meta la revisará de nuevo");
   } catch (err) {
-    sendResponse(res, 400, null, err.response?.data?.error?.message || err.message);
+    // Igual que crear/eliminar: el error_user_msg de Meta es el que explica la
+    // causa (límite de 1 edición/24 h, variables al inicio/fin, etc.); el
+    // `message` suele ser un genérico "Invalid parameter".
+    console.error(
+      `[metaTemplate] Error editando ${req.params.templateId} (org ${req.params.id}):`,
+      err.response?.data || err.message
+    );
+    const metaError = err.response?.data?.error;
+    const userMsg = metaError?.error_user_msg || metaError?.message || err.message;
+    sendResponse(res, 400, null, userMsg);
   }
 }
 
