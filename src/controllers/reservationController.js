@@ -374,6 +374,13 @@ async function _handleRecurringReservation(req, res, ctx) {
       // 📊 Primera reserva de un cliente final: tras el commit, nunca dentro de la transacción.
       await markOnboardingMilestone(organizationId, "firstOnlineBookingAt");
 
+      // Aviso al cliente: la serie quedó pendiente (antes este camino no lo enviaba)
+      await notifyClientPendingReservation(org, customerDetails, {
+        startDate: moment.tz(availableOccurrences[0].date, timezone).toDate(),
+        serviceNames: serviceDetails.map((sd) => sd.serviceDoc?.name).filter(Boolean),
+        timezone,
+      });
+
       await notifyNewBooking(org, customerDetails, { isAuto: false, multi: true });
 
       return sendResponse(res, 201, {

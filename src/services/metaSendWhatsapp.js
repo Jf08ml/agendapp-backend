@@ -55,6 +55,7 @@ const META_TEMPLATE_NAMES = {
   loyaltyReferralProgress:   "progreso_referidos",
   loyaltyCardLink:           "tarjeta_fidelidad",
   myBookingsLink:            "mis_reservas",
+  statusReservationPending:  "reserva_pendiente",
   statusReservationApproved: "reserva_aprobada",
   statusReservationRejected: "reserva_no_disponible",
   // 📚 Módulo de Clases
@@ -117,7 +118,9 @@ const VARIABLE_ORDER = {
   progreso_referidos:      ["nombre_cliente", "nombre_negocio", "cantidad_actual", "faltantes", "proximo_premio"],
   tarjeta_fidelidad:       ["nombre_cliente", "nombre_negocio", "enlace_tarjeta"],
   mis_reservas:            ["nombre_cliente", "nombre_negocio", "enlace_reservas"],
-  reserva_aprobada:        ["nombre_cliente", "fecha_cita", "nombre_negocio", "direccion", "servicio", "enlace_cancelacion"],
+  // Mismo orden que el cuerpo por defecto de MetaTemplateFormTab.tsx
+  reserva_pendiente:       ["nombre_cliente", "nombre_negocio", "fecha_cita", "lista_servicios"],
+  reserva_aprobada:        ["nombre_cliente","fecha_cita", "nombre_negocio", "direccion", "servicio", "enlace_cancelacion"],
   reserva_no_disponible:   ["nombre_cliente", "fecha_cita", "nombre_negocio"],
   // 📚 Módulo de Clases
   clase_confirmada:        ["nombre_cliente", "nombre_clase", "fecha_clase", "hora_inicio", "hora_fin", "nombre_negocio", "direccion", "precio", "enlace_cancelacion"],
