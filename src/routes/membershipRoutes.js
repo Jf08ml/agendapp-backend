@@ -15,6 +15,7 @@ router.get("/check-access/:organizationId", membershipController.checkAccess);
 // crear, renovar, suspender, reactivar o cambiar el plan de cualquier membresía
 // es del superadmin: antes bastaba cualquier sesión.
 router.get("/my-plan-info", organizationResolver, verifyToken, membershipController.getMyPlanInfo);
+router.get("/my-renewal-promo", organizationResolver, verifyToken, membershipController.getMyRenewalPromo);
 router.post("/upgrade", organizationResolver, verifyToken, membershipController.upgrade);
 router.post("/", verifyToken, requireSuperAdmin, membershipController.createMembership);
 router.post("/:membershipId/renew", verifyToken, requireSuperAdmin, membershipController.renewMembership);

@@ -16,6 +16,7 @@ import {
 } from "../services/platformInboxService.js";
 import Appointment from "../models/appointmentModel.js";
 import { isOptOutMessage, setOptOutForPhone } from "../services/oficinaOutreachService.js";
+import { isRenewalPromoMessage } from "../constants/renewalPromo.js";
 
 // Dedupe de webhooks: Meta puede reintentar la entrega del mismo mensaje.
 // Map message.id → timestamp; se poda cada vez que crece.
@@ -300,6 +301,10 @@ export async function handleMetaIncoming(req, res) {
       // Sin agente IA activo — queda pendiente en el inbox de superadmin para respuesta manual
       return;
     }
+
+    // Interesado en la promo de renovación (pop-up de la agenda): lo atiende una
+    // persona desde el inbox, no el agente IA.
+    if (isRenewalPromoMessage(body)) return;
 
     processAdminCommand(org, body).catch((err) =>
       console.error(

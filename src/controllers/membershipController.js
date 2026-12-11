@@ -7,6 +7,7 @@ import Employee from "../models/employeeModel.js";
 import Service from "../models/serviceModel.js";
 import Appointment from "../models/appointmentModel.js";
 import waQuotaService from "../services/waQuotaService.js";
+import { getRenewalPromoOffer, promoWhatsappPhone } from "../constants/renewalPromo.js";
 
 const membershipController = {
   /**
@@ -354,6 +355,40 @@ const membershipController = {
       }, "Info de plan obtenida");
     } catch (error) {
       console.error("[getMyPlanInfo] Error:", error);
+      return sendResponse(res, 500, null, error.message);
+    }
+  },
+
+  /**
+   * Pop-up "Asegura tu 2027" (constants/renewalPromo.js): solo el dueño (no
+   * empleados ni superadmin impersonando), planes de pago que aún no tomaron el
+   * anual/semestral, hasta la fecha límite. La pausa de "recordarme después" la
+   * guarda el navegador.
+   */
+  getMyRenewalPromo: async (req, res) => {
+    try {
+      const organization = req.organization;
+      if (!organization?._id || req.user?.userType !== "admin" || req.user?.impersonated) {
+        return sendResponse(res, 200, { show: false }, "Sin promo");
+      }
+
+      const membership = await membershipService.getCurrentMembership(organization._id);
+      const offer = getRenewalPromoOffer({
+        planSlug: membership?.planId?.slug,
+        status: membership?.status,
+        currentPeriodEnd: membership?.currentPeriodEnd,
+      });
+      const whatsappPhone = promoWhatsappPhone();
+      if (!offer || !whatsappPhone) {
+        return sendResponse(res, 200, { show: false }, "Sin promo");
+      }
+
+      return sendResponse(res, 200, {
+        show: true,
+        promo: { ...offer, whatsappPhone, businessName: organization.name },
+      }, "Promo vigente");
+    } catch (error) {
+      console.error("[getMyRenewalPromo] Error:", error);
       return sendResponse(res, 500, null, error.message);
     }
   },
