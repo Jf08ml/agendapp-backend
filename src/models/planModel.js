@@ -86,6 +86,20 @@ const planSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Paddle Billing: precio recurrente (renovación automática, mismo ciclo que
+    // billingCycle) y precio de pago único (un período, no se renueva).
+    // Se crean en Paddle › Catálogo › el producto del plan; formato pri_...
+    paddlePriceId: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    paddleOncePriceId: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
     isActive: {
       type: Boolean,
       default: true,

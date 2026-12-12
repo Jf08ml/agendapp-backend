@@ -1,12 +1,18 @@
 // routes/paymentRoutes.js
 import { Router } from "express";
 import paymentController from "../controllers/paymentController.js";
-import { verifyToken } from "../middleware/authMiddleware.js";
+import { verifyToken, requireAdmin } from "../middleware/authMiddleware.js";
+import { organizationResolver } from "../middleware/organizationResolver.js";
 
 const router = Router();
 
-// Webhooks de PayPal (público — PayPal valida firma internamente)
+// Webhooks de PayPal y Paddle (públicos — cada provider valida su firma)
 router.post("/webhook/:provider", paymentController.handleWebhook);
+
+// Paddle: el backend crea la transacción y devuelve la URL del checkout;
+// el portal permite cambiar tarjeta, cancelar y ver facturas (solo el dueño).
+router.post("/paddle/checkout", organizationResolver, verifyToken, paymentController.createPaddleCheckout);
+router.post("/paddle/portal", organizationResolver, verifyToken, requireAdmin, paymentController.paddlePortal);
 
 // PayPal SDK: el frontend avisa después de que el usuario aprueba
 router.post("/paypal/subscription-created", verifyToken, paymentController.subscriptionCreated);

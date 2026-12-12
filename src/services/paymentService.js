@@ -10,18 +10,140 @@ import mongoose from "mongoose";
 import membershipService from "./membershipService.js";
 import ManualPaymentProvider from "./paymentProviders/ManualPaymentProvider.js";
 import PayPalPaymentProvider from "./paymentProviders/PayPalPaymentProvider.js";
+import PaddlePaymentProvider from "./paymentProviders/PaddlePaymentProvider.js";
+import { isAllowedReturnOrigin, toMajorUnits } from "../utils/paddle.js";
 
 // Registry de providers
 const providers = {
   manual: new ManualPaymentProvider(),
   paypal: new PayPalPaymentProvider(),
+  paddle: new PaddlePaymentProvider(),
 };
+
+// Campo de Membership con el id de suscripción de cada proveedor
+const SUBSCRIPTION_FIELD = { paypal: "paypalSubscriptionId", paddle: "paddleSubscriptionId" };
+
+// Error con status HTTP para que el controller responda 4xx en vez de 500
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
 
 const paymentService = {
   getProvider(name) {
     const provider = providers[name];
     if (!provider) throw new Error(`Payment provider "${name}" not registered`);
     return provider;
+  },
+
+  /**
+   * Crea la transacción de Paddle para un plan y devuelve la URL del checkout.
+   * El precio sale del plan (nunca del cliente) y la org viaja en custom_data,
+   * así el webhook puede activar el plan aunque se pierda la sesión.
+   *
+   * @param {object} organization  req.organization (necesita _id, slug, domains)
+   * @param {"subscription"|"once"} paymentMode
+   * @param {string} returnOrigin  window.location.origin del panel del negocio
+   */
+  async createPaddleCheckout({ organization, planId, paymentMode, returnOrigin }) {
+    const provider = providers.paddle;
+    if (!provider.configured) throw httpError(503, "El pago con tarjeta no está disponible en este momento");
+    if (!["subscription", "once"].includes(paymentMode)) throw httpError(400, "paymentMode inválido");
+
+    const plan = mongoose.isValidObjectId(planId) ? await Plan.findById(planId) : null;
+    if (!plan || !plan.isActive || plan.slug === "plan-demo") throw httpError(404, "Plan no disponible");
+
+    const mode = plan.billingCycle === "lifetime" ? "once" : paymentMode;
+    const priceId = mode === "subscription" ? plan.paddlePriceId : plan.paddleOncePriceId;
+    if (!priceId) throw httpError(400, "Este plan aún no tiene pago con tarjeta");
+
+    const membership = await Membership.findOne({ organizationId: organization._id }).sort({ createdAt: -1 });
+    // Una segunda suscripción de Paddle cobraría doble: se gestiona desde el portal.
+    if (mode === "subscription" && membership?.autoRenew && membership.paddleSubscriptionId
+        && ["active", "past_due"].includes(membership.status)) {
+      throw httpError(409, "Ya tienes una renovación automática activa. Gestiónala desde «Mi membresía».");
+    }
+
+    // Fuera de producción también vale el sitio de la propia página /pagar
+    // (PADDLE_CHECKOUT_URL): en desarrollo el frontend suele ir por un túnel.
+    const allowLocalhost = process.env.NODE_ENV !== "production";
+    const devOrigins = allowLocalhost && process.env.PADDLE_CHECKOUT_URL ? [process.env.PADDLE_CHECKOUT_URL] : [];
+    if (!isAllowedReturnOrigin(returnOrigin, { slug: organization.slug, domains: organization.domains, allowLocalhost, devOrigins })) {
+      throw httpError(400, "Origen de retorno no permitido");
+    }
+    const returnUrl = `${new URL(returnOrigin).origin}/payment-success`;
+
+    const checkout = await provider.createCheckout({
+      organizationId: organization._id,
+      planId: plan._id,
+      priceId,
+      paymentMode: mode,
+      returnUrl,
+      customerId: membership?.paddleCustomerId || undefined,
+    });
+
+    await PaymentSession.create({
+      provider: "paddle",
+      sessionId: checkout.sessionId,
+      checkoutUrl: checkout.checkoutUrl,
+      organizationId: organization._id,
+      planId: plan._id,
+      membershipId: membership?._id,
+      amount: toMajorUnits(checkout.amount, checkout.currency),
+      currency: String(checkout.currency || plan.currency || "USD").toUpperCase(),
+      paymentMode: mode,
+      status: "created",
+      rawCreateResponse: checkout.rawResponse,
+    });
+
+    return { checkoutUrl: checkout.checkoutUrl, sessionId: checkout.sessionId, paymentMode: mode };
+  },
+
+  /**
+   * Enlace al portal de cliente de Paddle (tarjeta, cancelar, facturas).
+   */
+  async getPaddlePortalLink(organizationId) {
+    const membership = await Membership.findOne({ organizationId }).sort({ createdAt: -1 });
+    if (!membership?.paddleCustomerId) throw httpError(404, "No hay pagos con tarjeta registrados");
+    return providers.paddle.createPortalSession({
+      customerId: membership.paddleCustomerId,
+      subscriptionId: membership.paddleSubscriptionId || undefined,
+    });
+  },
+
+  /**
+   * Registra la sesión de un pago de Paddle cuyo checkout no tiene PaymentSession
+   * (no debería pasar: se crea al abrir el checkout). La org y el plan vienen en
+   * custom_data, que solo escribe nuestro servidor; igual se exige que el precio
+   * cobrado sea uno de los del plan.
+   */
+  async recordPaddleSessionFromCustomData({ sessionId, customOrganizationId, customPlanId, priceIds, amount, currency, paymentMode }) {
+    if (!mongoose.isValidObjectId(customOrganizationId) || !mongoose.isValidObjectId(customPlanId)) return null;
+    if (!(await Organization.exists({ _id: customOrganizationId }))) return null;
+    const plan = await Plan.findById(customPlanId);
+    if (!plan) return null;
+    const planPrices = [plan.paddlePriceId, plan.paddleOncePriceId].filter(Boolean);
+    if (!priceIds?.some((id) => planPrices.includes(id))) {
+      console.error(`[Payment] ${sessionId}: el precio cobrado (${priceIds}) no es del plan ${customPlanId}`);
+      return null;
+    }
+    console.log(`[Payment] Sesión ${sessionId} no encontrada, registrándola desde custom_data (org ${customOrganizationId})`);
+    try {
+      return await PaymentSession.create({
+        provider: "paddle",
+        sessionId,
+        organizationId: customOrganizationId,
+        planId: plan._id,
+        amount: amount || 0,
+        currency: currency || "USD",
+        paymentMode: paymentMode || "once",
+        status: "created",
+      });
+    } catch (err) {
+      if (err.code === 11000) return PaymentSession.findOne({ sessionId });
+      throw err;
+    }
   },
 
   /**
@@ -101,7 +223,12 @@ const paymentService = {
    * Orden crítico: activar membresía ANTES de crear el PaymentEvent.
    * Si la activación falla, el PaymentEvent no se crea → el provider puede reintentar.
    */
-  async processPaymentEvent({ provider: providerName, eventId, type, sessionId, amount, currency, status, subscriptionId, paymentMode, customId, paypalPlanId, raw }) {
+  async processPaymentEvent({
+    provider: providerName, eventId, type, sessionId, amount, currency, status, subscriptionId, paymentMode,
+    customId, paypalPlanId, // PayPal: registrar la sesión desde la suscripción
+    periodEnd, paddleCustomerId, customOrganizationId, customPlanId, priceIds, // Paddle
+    raw,
+  }) {
     // 1. Idempotencia: si el PaymentEvent ya existe, fue procesado correctamente
     const existingEvent = await PaymentEvent.findOne({ provider: providerName, eventId });
     if (existingEvent) {
@@ -116,8 +243,9 @@ const paymentService = {
     // Esto cubre PAYMENT.SALE.COMPLETED de meses posteriores donde la sesión inicial ya no importa,
     // y también el caso sandbox donde múltiples webhooks llegan antes de que la sesión sea creada.
     let fallbackOrganizationId, fallbackPlanId, fallbackMembershipId;
-    if (!session && subscriptionId) {
-      const membership = await Membership.findOne({ paypalSubscriptionId: subscriptionId });
+    const subscriptionField = SUBSCRIPTION_FIELD[providerName];
+    if (!session && subscriptionId && subscriptionField) {
+      const membership = await Membership.findOne({ [subscriptionField]: subscriptionId });
       if (membership) {
         console.log(`[Payment] Sesión ${sessionId} no encontrada, usando membresía por subscriptionId`);
         fallbackOrganizationId = membership.organizationId;
@@ -132,6 +260,22 @@ const paymentService = {
         && mongoose.isValidObjectId(customId) && await Organization.exists({ _id: customId })) {
       console.log(`[Payment] Sesión ${sessionId} no encontrada, registrándola desde custom_id (org ${customId})`);
       session = await this.recordPaypalSubscription({ subscriptionId, organizationId: customId, paypalPlanId, amount, currency });
+    }
+
+    // Paddle sin sesión ni membresía por suscripción: primer cobro cuyo checkout no
+    // dejó PaymentSession. Las renovaciones (pdl_sub_) no se registran así.
+    if (!session && !fallbackOrganizationId && providerName === "paddle" && customOrganizationId
+        && sessionId?.startsWith("pdl_") && !sessionId.startsWith("pdl_sub_")) {
+      session = await this.recordPaddleSessionFromCustomData({
+        sessionId, customOrganizationId, customPlanId, priceIds, amount, currency, paymentMode,
+      });
+    }
+
+    // Paddle reintenta durante días lo que no responda 200: un aviso que no cobra
+    // (cancelación/enlace) de una suscripción que no conocemos no tiene nada que hacer.
+    if (!session && !fallbackOrganizationId && providerName === "paddle" && status !== "succeeded") {
+      console.warn(`[Payment] paddle:${eventId} (${type}) sin sesión ni membresía; se ignora`);
+      return { alreadyProcessed: false, ignored: true };
     }
 
     if (!session && !fallbackOrganizationId) {
@@ -150,8 +294,14 @@ const paymentService = {
         organizationId: orgId,
         planId,
         paymentAmount: amount || session?.amount || 0,
-        subscriptionId: subscriptionId || null,
+        // Paddle: una suscripción cuyo aviso llega sin id no debe borrar el que
+        // ya guardó subscription.created (undefined = no tocar el campo).
+        subscriptionId: subscriptionId
+          || (providerName === "paddle" && resolvedPaymentMode === "subscription" ? undefined : null),
         paymentMode: resolvedPaymentMode,
+        provider: providerName,
+        periodEnd,
+        paddleCustomerId,
       });
       console.log(`[Payment] Membresía activada para org ${orgId}`);
     } else if (status === "suspended") {
@@ -159,8 +309,21 @@ const paymentService = {
       if (membership) {
         await membershipService.suspendMembership(membership._id, "Suscripción PayPal suspendida por falta de pago");
       }
+    } else if (status === "linked" && subscriptionId && subscriptionField) {
+      const membership = await Membership.findOne({ organizationId: orgId }).sort({ createdAt: -1 });
+      if (membership) {
+        membership[subscriptionField] = subscriptionId;
+        if (paddleCustomerId) membership.paddleCustomerId = paddleCustomerId;
+        await membership.save();
+      }
+    } else if (status === "cancelled" && subscriptionId && subscriptionField) {
+      // Sin acción sobre el acceso: la membresía vence sola al final del período.
+      // Solo deja de figurar como renovación automática (si es la suscripción vigente).
+      await Membership.updateOne(
+        { organizationId: orgId, [subscriptionField]: subscriptionId },
+        { $set: { autoRenew: false } },
+      );
     }
-    // status === "cancelled" → no acción inmediata, la membresía expira naturalmente
 
     // 4. Registrar el evento como idempotency marker
     let event;

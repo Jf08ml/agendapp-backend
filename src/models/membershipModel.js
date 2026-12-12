@@ -87,6 +87,22 @@ const membershipSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    // Paddle
+    paddleSubscriptionId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    paddleCustomerId: {
+      type: String,
+      default: null,
+    },
+    // Proveedor del último pago en línea
+    paymentProvider: {
+      type: String,
+      enum: ["paypal", "paddle", "manual", null],
+      default: null,
+    },
     paymentMode: {
       type: String,
       enum: ["once", "subscription"],
@@ -136,15 +152,17 @@ membershipSchema.index({ currentPeriodEnd: 1, status: 1 });
 
 const DAY_MS = 1000 * 60 * 60 * 24;
 export const PAST_DUE_GRACE_DAYS = 3;
-// Suscripciones PayPal: el cobro de renovación (y su webhook PAYMENT.SALE.COMPLETED)
-// puede llegar horas después de currentPeriodEnd; no castigar a quien sí va a pagar.
+// Suscripciones PayPal/Paddle: el cobro de renovación (y su webhook) puede llegar
+// horas después de currentPeriodEnd; no castigar a quien sí va a pagar.
 const SUBSCRIPTION_RENEWAL_TOLERANCE_MS = DAY_MS;
 
 // Momento exacto en que se pierde el acceso completo (inicio de past_due).
 membershipSchema.methods.accessEndsAt = function() {
   if (!this.currentPeriodEnd) return null;
   const tolerance =
-    this.autoRenew && this.paypalSubscriptionId ? SUBSCRIPTION_RENEWAL_TOLERANCE_MS : 0;
+    this.autoRenew && (this.paypalSubscriptionId || this.paddleSubscriptionId)
+      ? SUBSCRIPTION_RENEWAL_TOLERANCE_MS
+      : 0;
   return new Date(new Date(this.currentPeriodEnd).getTime() + tolerance);
 };
 

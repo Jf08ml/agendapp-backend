@@ -15,6 +15,8 @@ const planService = {
       limits,
       description,
       payment,
+      paddlePriceId,
+      paddleOncePriceId,
     } = planData;
 
     const newPlan = new Plan({
@@ -29,6 +31,8 @@ const planService = {
       limits,
       description,
       payment,
+      paddlePriceId: paddlePriceId || null,
+      paddleOncePriceId: paddleOncePriceId || null,
     });
 
     return await newPlan.save();
@@ -56,6 +60,8 @@ const planService = {
       price: p.price,
       currency: p.currency,
       paypalPlanId: p.paypalPlanId ?? null,
+      paddlePriceId: p.paddlePriceId ?? null,
+      paddleOncePriceId: p.paddleOncePriceId ?? null,
       payment: p.payment,
     }));
   },

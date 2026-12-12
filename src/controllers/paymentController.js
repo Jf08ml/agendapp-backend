@@ -131,6 +131,41 @@ const paymentController = {
   },
 
   /**
+   * POST /payments/paddle/checkout
+   * Body: { planId, paymentMode: "subscription" | "once", returnOrigin }
+   * Devuelve { checkoutUrl } (página /pagar de app.agenditapp.com con ?_ptxn=).
+   */
+  createPaddleCheckout: async (req, res) => {
+    try {
+      // verifyToken ya exige que la sesión sea de req.organization (ORG_MISMATCH)
+      const organization = req.organization;
+      if (!organization) return sendResponse(res, 400, null, "Organización no identificada");
+      const { planId, paymentMode, returnOrigin } = req.body || {};
+      const result = await paymentService.createPaddleCheckout({ organization, planId, paymentMode, returnOrigin });
+      sendResponse(res, 201, result, "Checkout creado");
+    } catch (error) {
+      console.error("[Payment] Error creando checkout Paddle:", error.message);
+      sendResponse(res, error.status || 500, null, error.status ? error.message : "No se pudo iniciar el pago. Intenta de nuevo.");
+    }
+  },
+
+  /**
+   * POST /payments/paddle/portal
+   * Devuelve los enlaces del portal de cliente de Paddle (caducan en horas).
+   */
+  paddlePortal: async (req, res) => {
+    try {
+      const organization = req.organization;
+      if (!organization) return sendResponse(res, 400, null, "Organización no identificada");
+      const links = await paymentService.getPaddlePortalLink(organization._id);
+      sendResponse(res, 200, links, "Portal de pagos");
+    } catch (error) {
+      console.error("[Payment] Error creando portal Paddle:", error.message);
+      sendResponse(res, error.status || 500, null, error.status ? error.message : "No se pudo abrir el portal de pagos.");
+    }
+  },
+
+  /**
    * POST /payments/manual-confirm
    * Superadmin confirma un pago manual.
    */
@@ -173,7 +208,7 @@ const paymentController = {
   handleWebhook: async (req, res) => {
     const { provider: providerName } = req.params;
     const eventType = req.body?.event_type || "unknown";
-    const eventId = req.body?.id || "no-id";
+    const eventId = req.body?.id || req.body?.event_id || "no-id"; // PayPal: id; Paddle: event_id
     console.log(`[Webhook] ▶ ${providerName} | ${eventType} | id=${eventId}`);
 
     try {

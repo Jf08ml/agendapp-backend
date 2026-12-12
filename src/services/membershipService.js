@@ -393,7 +393,10 @@ const membershipService = {
    * Activar plan pagado. Función única para activar membresías post-pago.
    * Usada tanto por webhooks externos como por confirmación manual.
    */
-  activatePaidPlan: async ({ organizationId, planId, paymentAmount, subscriptionId, paymentMode }) => {
+  // provider: "paypal" | "paddle" | "manual" (sin provider = activación manual del superadmin).
+  // periodEnd: fin del período que reporta el proveedor (Paddle: billing_period.ends_at);
+  // si no viene o no es válido, se calcula con el ciclo del plan.
+  activatePaidPlan: async ({ organizationId, planId, paymentAmount, subscriptionId, paymentMode, provider, periodEnd, paddleCustomerId }) => {
     const plan = await planModel.findById(planId);
     if (!plan) throw new Error("Plan no encontrado");
 
@@ -403,9 +406,14 @@ const membershipService = {
       .sort({ createdAt: -1 });
 
     const now = new Date();
-    const newPeriodEnd = new Date(now);
+    let newPeriodEnd = new Date(now);
     const cycleMonths = { monthly: 1, quarterly: 3, semiannual: 6, yearly: 12, lifetime: 120 };
     newPeriodEnd.setMonth(newPeriodEnd.getMonth() + (cycleMonths[plan.billingCycle] ?? 1));
+    const providerPeriodEnd = periodEnd ? new Date(periodEnd) : null;
+    if (providerPeriodEnd && !Number.isNaN(providerPeriodEnd.getTime()) && providerPeriodEnd > now) {
+      newPeriodEnd = providerPeriodEnd;
+    }
+    const subscriptionField = provider === "paddle" ? "paddleSubscriptionId" : "paypalSubscriptionId";
 
     if (membership) {
       // Actualizar membresía existente
@@ -426,7 +434,9 @@ const membershipService = {
         pastDueDay2Sent: false,
       };
       membership.lastCheckedAt = null;
-      if (subscriptionId !== undefined) membership.paypalSubscriptionId = subscriptionId || null;
+      if (subscriptionId !== undefined) membership[subscriptionField] = subscriptionId || null;
+      if (paddleCustomerId) membership.paddleCustomerId = paddleCustomerId;
+      if (provider) membership.paymentProvider = provider;
       if (paymentMode !== undefined) membership.paymentMode = paymentMode || null;
       if (paymentMode === "subscription") membership.autoRenew = true;
       if (paymentMode === "once") membership.autoRenew = false;
@@ -443,7 +453,9 @@ const membershipService = {
         status: "active",
         lastPaymentDate: now,
         lastPaymentAmount: paymentAmount || 0,
-        paypalSubscriptionId: subscriptionId || null,
+        [subscriptionField]: subscriptionId || null,
+        paddleCustomerId: paddleCustomerId || null,
+        paymentProvider: provider || null,
         paymentMode: paymentMode || null,
         autoRenew: paymentMode === "subscription",
       });
