@@ -17,6 +17,12 @@ import moment from "moment-timezone";
 import notificationService from "./notificationService.js";
 import subscriptionService from "./subscriptionService.js";
 import membershipService from "./membershipService.js";
+import {
+  isClassReminderDue,
+  isRetryableSendError,
+  isWithinSendHours,
+} from "../utils/classReminders.js";
+import { sleep } from "../utils/timeAndPhones.js";
 
 /**
  * Lanza un error si el plan de la organización no incluye el módulo de clases.
@@ -101,14 +107,15 @@ async function findOrCreateClient(organizationId, attendee, org) {
 
 /**
  * Envía una plantilla de clases a un teléfono, respetando el toggle de la org.
- * Los errores son silenciosos (no deben fallar el flujo principal).
+ * Nunca lanza (no debe fallar el flujo principal): devuelve { status, retryable }, con
+ * status "sent" | "skipped" (toggle apagado, sin texto o bloqueado por plan) | "failed".
  */
 async function sendClassTemplate(templateType, organizationId, phone, templateData) {
   try {
     // Respetar el toggle de envío configurado por la organización
     const templateDoc = await WhatsappTemplate.findOne({ organizationId });
     if (templateDoc?.enabledTypes?.[templateType] === false) {
-      return;
+      return { status: "skipped" };
     }
 
     // Pre-renderizar el texto (sirve como fallback para Meta y como mensaje Baileys)
@@ -117,19 +124,22 @@ async function sendClassTemplate(templateType, organizationId, phone, templateDa
       templateType,
       templateData
     );
-    if (!fallbackMessage) return;
+    if (!fallbackMessage) return { status: "skipped" };
 
     // Ruta unificada: Meta (plantilla aprobada → Baileys coexistencia → texto libre)
     // o Baileys directo, según la configuración de la organización.
-    await whatsappService.sendNotification(
+    const result = await whatsappService.sendNotification(
       organizationId,
       phone,
       templateType,
       templateData,
       { fallbackMessage }
     );
+    if (result?.blocked) return { status: "skipped" };
+    return result ? { status: "sent" } : { status: "failed", retryable: true };
   } catch (err) {
     console.error(`[enrollmentService] Error enviando WA (${templateType}):`, err.message);
+    return { status: "failed", retryable: isRetryableSendError(err) };
   }
 }
 
@@ -138,13 +148,13 @@ async function sendClassTemplate(templateType, organizationId, phone, templateDa
  */
 async function sendEnrollmentWhatsApp(templateType, organizationId, enrollment, session, classDoc, org) {
   const phone = enrollment.attendee?.phone_e164 || enrollment.attendee?.phone;
-  if (!phone) return;
+  if (!phone) return { status: "skipped" };
 
   const tz = org.timezone || "America/Bogota";
   const startMoment = moment(session.startDate).tz(tz);
   const endMoment = moment(session.endDate).tz(tz);
 
-  await sendClassTemplate(templateType, organizationId, phone, {
+  return sendClassTemplate(templateType, organizationId, phone, {
     names: enrollment.attendee.name,
     organization: org.name,
     address: org.address || "",
@@ -1084,8 +1094,10 @@ async function releaseEnrollmentHold(groupId) {
  * ventana `hoursBefore` configurada por cada organización. Pensado para
  * ejecutarse periódicamente (cada 30 min) desde el cron.
  *
- * Mismo criterio que las citas: ventana de 1 hora centrada en (ahora + hoursBefore),
- * marcando `reminderSent` para no reenviar.
+ * Mismo criterio que las citas: la hora en punto de (ahora + hoursBefore), más los
+ * recordatorios vencidos que no salieron (ver isClassReminderDue). `reminderSent` se
+ * marca antes de enviar y se revierte si el envío falla, para reintentar en la
+ * siguiente pasada; con la sesión de WhatsApp Web caída no se marca nada.
  */
 async function sendClassReminders() {
   const organizations = await Organization.find({
@@ -1108,11 +1120,13 @@ async function sendClassReminders() {
       const targetStart = moment.tz(timezone).add(hoursBefore, "hours").startOf("hour").toDate();
       const targetEnd = moment.tz(timezone).add(hoursBefore, "hours").endOf("hour").toDate();
 
-      // 1. Sesiones activas en la ventana
+      const now = new Date();
+
+      // 1. Sesiones activas que aún no empiezan, hasta el final de la ventana
       const sessions = await ClassSession.find({
         organizationId: org._id,
         status: { $in: ["open", "full"] },
-        startDate: { $gte: targetStart, $lt: targetEnd },
+        startDate: { $gt: now, $lt: targetEnd },
       }).populate("classId");
 
       if (!sessions.length) continue;
@@ -1120,27 +1134,82 @@ async function sendClassReminders() {
       const sessionMap = new Map(sessions.map((s) => [s._id.toString(), s]));
 
       // 2. Inscripciones confirmadas de esas sesiones, sin recordatorio enviado
-      const enrollments = await Enrollment.find({
+      const pending = await Enrollment.find({
         sessionId: { $in: sessions.map((s) => s._id) },
         status: "confirmed",
         reminderSent: { $ne: true },
       });
 
+      const nowInOrgTz = moment(now).tz(timezone);
+      const withinSendHours = isWithinSendHours(
+        nowInOrgTz.hours() * 60 + nowInOrgTz.minutes(),
+        org.reminderSettings
+      );
+      const enrollments = pending.filter((enrollment) =>
+        isClassReminderDue({
+          now,
+          sessionStart: sessionMap.get(enrollment.sessionId.toString())?.startDate,
+          targetStart,
+          hoursBefore,
+          createdAt: enrollment.createdAt || enrollment._id.getTimestamp(),
+          updatedAt: enrollment.updatedAt,
+          graceHours: org.reminderSettings?.graceHours,
+          withinSendHours,
+        })
+      );
+      if (!enrollments.length) continue;
+
+      // 3. WhatsApp Web caído: no marcar; se retoman cuando la sesión vuelva
+      const isMeta = org.waConnectionType === "meta";
+      if (!isMeta) {
+        if (!org.clientIdWhatsapp) continue;
+        if (!(await whatsappService.isClientReady(org.clientIdWhatsapp))) {
+          console.warn(
+            `[sendClassReminders] ${org.name}: WhatsApp desconectado, ${enrollments.length} recordatorio(s) de clase quedan pendientes.`
+          );
+          continue;
+        }
+      }
+
       for (const enrollment of enrollments) {
         const session = sessionMap.get(enrollment.sessionId.toString());
-        if (!session) continue;
 
-        await sendEnrollmentWhatsApp(
-          "classReminder",
-          org._id,
-          enrollment,
-          session,
-          session.classId,
-          org
+        // Reclamo atómico: evita duplicados entre pasadas solapadas y descarta las que se
+        // cancelaron entretanto. Sin timestamps: updatedAt cuenta para el periodo de gracia.
+        const claim = await Enrollment.updateOne(
+          { _id: enrollment._id, status: "confirmed", reminderSent: { $ne: true } },
+          { $set: { reminderSent: true } },
+          { timestamps: false }
         );
-        enrollment.reminderSent = true;
-        await enrollment.save();
-        totalSent++;
+        if (!claim.modifiedCount) continue;
+
+        let outcome;
+        try {
+          outcome = await sendEnrollmentWhatsApp(
+            "classReminder",
+            org._id,
+            enrollment,
+            session,
+            session.classId,
+            org
+          );
+        } catch (err) {
+          // Falló armando el mensaje: no llegó a salir
+          console.error(`[sendClassReminders] Inscripción ${enrollment._id}:`, err.message);
+          outcome = { status: "failed", retryable: true };
+        }
+
+        if (outcome.status === "sent") totalSent++;
+        if (outcome.status === "failed" && outcome.retryable) {
+          await Enrollment.updateOne(
+            { _id: enrollment._id },
+            { $set: { reminderSent: false } },
+            { timestamps: false }
+          );
+        }
+
+        // Al reconectar pueden salir muchos juntos: espaciarlos para no parecer spam
+        if (!isMeta && outcome.status !== "skipped") await sleep(2000 + Math.random() * 2000);
       }
     } catch (err) {
       console.error(`[sendClassReminders] Error en org ${org?._id}:`, err.message);
