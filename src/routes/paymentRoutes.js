@@ -18,6 +18,10 @@ router.post("/paddle/portal", organizationResolver, verifyToken, requireAdmin, p
 router.post("/paypal/subscription-created", organizationResolver, verifyToken, paymentController.subscriptionCreated);
 router.post("/paypal/order-captured", organizationResolver, verifyToken, paymentController.orderCaptured);
 
+// Promo anual/semestral: la orden la crea el servidor (solo el dueño)
+router.post("/paypal/renewal-promo/order", organizationResolver, verifyToken, requireAdmin, paymentController.createRenewalPromoOrder);
+router.post("/paypal/renewal-promo/capture", organizationResolver, verifyToken, requireAdmin, paymentController.captureRenewalPromoOrder);
+
 // Manual (solo superadmin: confirman o renuevan pagos sin cobrar nada; antes
 // bastaba la sesión de cualquier negocio)
 router.post("/checkout", verifyToken, requireSuperAdmin, paymentController.createCheckout);

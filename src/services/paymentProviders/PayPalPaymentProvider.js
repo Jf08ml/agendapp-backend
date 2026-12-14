@@ -90,6 +90,56 @@ export default class PayPalPaymentProvider extends PaymentProvider {
     };
   }
 
+  /**
+   * Cancela una suscripción para que no vuelva a cobrar. Si ya no está vigente
+   * (cancelada o vencida) no hace nada. Lanza si PayPal no lo confirma.
+   */
+  async cancelSubscription(subscriptionId, reason) {
+    const token = await this._getToken();
+    const url = `${this.baseUrl}/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}`;
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    const getRes = await fetch(url, { headers });
+    if (!getRes.ok) throw new Error(`PayPal get subscription error ${getRes.status}`);
+    const { status } = await getRes.json();
+    if (["CANCELLED", "EXPIRED"].includes(status)) return;
+
+    const res = await fetch(`${url}/cancel`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(`PayPal cancel subscription error ${res.status}: ${JSON.stringify(err)}`);
+    }
+  }
+
+  // ─── Orden creada por el servidor (promos) ────────────────────────────────
+
+  /** Crea una orden con el monto fijado por el servidor. @returns {string} orderId */
+  async createOrder({ amount, currency, description, customId }) {
+    const token = await this._getToken();
+    const res = await fetch(`${this.baseUrl}/v2/checkout/orders`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        intent: "CAPTURE",
+        purchase_units: [{
+          custom_id: customId,
+          description,
+          amount: { currency_code: currency, value: Number(amount).toFixed(2) },
+        }],
+        application_context: { brand_name: "AgenditApp", shipping_preference: "NO_SHIPPING", user_action: "PAY_NOW" },
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(`PayPal create order error ${res.status}: ${JSON.stringify(err)}`);
+    }
+    return (await res.json()).id;
+  }
+
   // ─── Captura y verificación de pago único ────────────────────────────────
 
   /**
@@ -154,6 +204,8 @@ export default class PayPalPaymentProvider extends PaymentProvider {
       amount,
       currency,
       status: "succeeded",
+      // PENDING = PayPal aún lo revisa; el webhook avisa cuando se complete
+      captureStatus: capture?.status,
       raw: order,
     };
   }

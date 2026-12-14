@@ -138,6 +138,49 @@ const paymentController = {
   },
 
   /**
+   * POST /payments/paypal/renewal-promo/order
+   * Body: { option: "annual" | "semiannual" } → { orderId } para los botones de PayPal.
+   * Solo el dueño (requireAdmin); el precio lo pone el servidor.
+   */
+  createRenewalPromoOrder: async (req, res) => {
+    try {
+      if (!req.organization || req.user.impersonated) {
+        return sendResponse(res, 403, null, "Solo el dueño del negocio puede pagar la promo");
+      }
+      const result = await paymentService.createRenewalPromoOrder({
+        organization: req.organization, option: req.body?.option,
+      });
+      sendResponse(res, 201, result, "Orden creada");
+    } catch (error) {
+      console.error("[Payment] Error creando la orden de la promo:", error.message);
+      sendResponse(res, error.status || 500, null, error.status ? error.message : "No se pudo iniciar el pago. Intenta de nuevo.");
+    }
+  },
+
+  /**
+   * POST /payments/paypal/renewal-promo/capture
+   * Body: { orderId } → { pending, currentPeriodEnd, subscriptionStatus }
+   */
+  captureRenewalPromoOrder: async (req, res) => {
+    try {
+      const { orderId } = req.body || {};
+      if (!req.organization || req.user.impersonated) {
+        return sendResponse(res, 403, null, "Solo el dueño del negocio puede pagar la promo");
+      }
+      if (typeof orderId !== "string" || !/^[A-Z0-9]{10,30}$/i.test(orderId)) {
+        return sendResponse(res, 400, null, "orderId inválido");
+      }
+      const result = await paymentService.captureRenewalPromoOrder({ organization: req.organization, orderId });
+      sendResponse(res, 200, result, result.pending ? "Pago en revisión" : "Promo aplicada");
+    } catch (error) {
+      console.error("[Payment] Error capturando la promo:", error.message);
+      sendResponse(res, error.status || 500, null, error.status
+        ? error.message
+        : "No pudimos completar el pago. Revisa en PayPal si se cobró antes de intentar de nuevo.");
+    }
+  },
+
+  /**
    * POST /payments/paddle/checkout
    * Body: { planId, paymentMode: "subscription" | "once", returnOrigin }
    * Devuelve { checkoutUrl } (página /pagar de app.agenditapp.com con ?_ptxn=).

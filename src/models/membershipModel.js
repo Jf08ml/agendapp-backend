@@ -109,6 +109,19 @@ const membershipSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Pago anticipado (promo): suscripción de PayPal que se reemplazó y hay que
+    // cancelar. "pending" = el job de PayPal lo reintenta cada 30 min.
+    replacedSubscription: {
+      id: { type: String, default: null },
+      status: { type: String, enum: ["pending", "cancelled", null], default: null },
+      attempts: { type: Number, default: 0 },
+      lastError: { type: String, default: null },
+      cancelledAt: { type: Date, default: null },
+    },
+    // sessionId de los pagos anticipados ya sumados (el webhook y el panel avisan
+    // del mismo pago: los meses se suman una sola vez)
+    appliedPrepayments: { type: [String], default: [] },
+
     // Notas administrativas
     adminNotes: {
       type: String,

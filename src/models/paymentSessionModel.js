@@ -17,6 +17,9 @@ const paymentSessionSchema = new mongoose.Schema(
     processedAt: { type: Date },
     processedEventIds: [{ type: String }], // IDs de eventos ya procesados para evitar duplicados
     paymentMode: { type: String, enum: ["once", "subscription"], default: "once" },
+    // Pago anticipado de una promo: meses que suma al vencimiento actual
+    promoId: { type: String },
+    periodMonths: { type: Number },
     rawCreateResponse: { type: Object },
     rawWebhookEvent: { type: Object },
   },

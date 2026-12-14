@@ -7,7 +7,8 @@ import Employee from "../models/employeeModel.js";
 import Service from "../models/serviceModel.js";
 import Appointment from "../models/appointmentModel.js";
 import waQuotaService from "../services/waQuotaService.js";
-import { getRenewalPromoOffer, promoWhatsappPhone } from "../constants/renewalPromo.js";
+import { getRenewalPromoOffer, promoWhatsappPhone, renewalPromoCharge } from "../constants/renewalPromo.js";
+import { extendPeriodEnd } from "../utils/prepaidPeriod.js";
 
 const membershipController = {
   /**
@@ -383,9 +384,18 @@ const membershipController = {
         return sendResponse(res, 200, { show: false }, "Sin promo");
       }
 
+      const newEnd = (option) => extendPeriodEnd(membership.currentPeriodEnd, renewalPromoCharge(offer, option).months);
       return sendResponse(res, 200, {
         show: true,
-        promo: { ...offer, whatsappPhone, businessName: organization.name },
+        promo: {
+          ...offer,
+          whatsappPhone,
+          businessName: organization.name,
+          // Hasta cuándo quedaría pagado con cada opción
+          annualUntil: newEnd("annual"),
+          semiannualUntil: newEnd("semiannual"),
+          hasPaypalSubscription: Boolean(membership.paypalSubscriptionId && membership.autoRenew),
+        },
       }, "Promo vigente");
     } catch (error) {
       console.error("[getMyRenewalPromo] Error:", error);

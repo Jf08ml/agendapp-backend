@@ -4,6 +4,7 @@ import membershipModel from "../models/membershipModel.js";
 import organizationModel from "../models/organizationModel.js";
 import planModel from "../models/planModel.js";
 import notificationModel from "../models/notificationModel.js";
+import { extendPeriodEnd, keepLongerPeriodEnd } from "../utils/prepaidPeriod.js";
 
 // Campos de branding que se limpian sin customBranding, con su valor por defecto.
 const BRANDING_RESET = {
@@ -416,6 +417,11 @@ const membershipService = {
     const subscriptionField = provider === "paddle" ? "paddleSubscriptionId" : "paypalSubscriptionId";
 
     if (membership) {
+      newPeriodEnd = keepLongerPeriodEnd({
+        currentPeriodEnd: membership.currentPeriodEnd,
+        newPeriodEnd,
+        samePlan: String(membership.planId) === String(planId),
+      });
       // Actualizar membresía existente
       membership.status = "active";
       membership.planId = planId;
@@ -478,6 +484,73 @@ const membershipService = {
       { $set: { convertedToPayingAt: new Date() } }
     );
 
+    return membership;
+  },
+
+  /**
+   * Pago anticipado: suma `months` al vencimiento actual sin cambiar de plan y deja
+   * la suscripción de PayPal marcada para cancelar (replacedSubscription).
+   * Idempotente por `paymentRef` y atómico: el webhook y el panel pueden llegar a la vez.
+   */
+  extendPrepaidPeriod: async ({ organizationId, months, paymentRef, paymentAmount, provider }) => {
+    let membership = null;
+    for (let attempt = 0; attempt < 5 && !membership; attempt++) {
+      const current = await membershipModel.findOne({ organizationId }).sort({ createdAt: -1 });
+      if (!current) throw new Error("Membresía no encontrada");
+      if (current.appliedPrepayments?.includes(paymentRef)) {
+        membership = current;
+        break;
+      }
+
+      const now = new Date();
+      const newPeriodEnd = extendPeriodEnd(current.currentPeriodEnd, months, now);
+      const set = {
+        status: "active",
+        currentPeriodEnd: newPeriodEnd,
+        nextPaymentDue: newPeriodEnd,
+        lastPaymentDate: now,
+        lastPaymentAmount: paymentAmount || 0,
+        suspendedAt: null,
+        suspensionReason: "",
+        notifications: {
+          threeDaysSent: false,
+          oneDaySent: false,
+          expirationSent: false,
+          pastDueDay1Sent: false,
+          pastDueDay2Sent: false,
+        },
+        lastCheckedAt: null,
+        autoRenew: false,
+        paymentMode: "once",
+        paymentProvider: provider,
+      };
+      if (!current.currentPeriodEnd || current.currentPeriodEnd <= now) set.currentPeriodStart = now;
+      if (current.paypalSubscriptionId) {
+        set.replacedSubscription = {
+          id: current.paypalSubscriptionId, status: "pending", attempts: 0, lastError: null, cancelledAt: null,
+        };
+        set.paypalSubscriptionId = null;
+      }
+
+      // Si otro proceso movió el vencimiento o la suscripción entretanto, se recalcula
+      membership = await membershipModel.findOneAndUpdate(
+        {
+          _id: current._id,
+          currentPeriodEnd: current.currentPeriodEnd,
+          paypalSubscriptionId: current.paypalSubscriptionId,
+          appliedPrepayments: { $ne: paymentRef },
+        },
+        { $set: set, $addToSet: { appliedPrepayments: paymentRef } },
+        { new: true },
+      );
+    }
+    if (!membership) throw new Error("No se pudo extender la membresía (cambios simultáneos)");
+
+    await organizationModel.findByIdAndUpdate(organizationId, {
+      currentMembershipId: membership._id,
+      membershipStatus: membership.status,
+      hasAccessBlocked: false,
+    });
     return membership;
   },
 

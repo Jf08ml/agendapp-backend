@@ -11,6 +11,8 @@ import membershipService from "./membershipService.js";
 import ManualPaymentProvider from "./paymentProviders/ManualPaymentProvider.js";
 import PayPalPaymentProvider from "./paymentProviders/PayPalPaymentProvider.js";
 import PaddlePaymentProvider from "./paymentProviders/PaddlePaymentProvider.js";
+import { getRenewalPromoOffer, renewalPromoCharge } from "../constants/renewalPromo.js";
+import { alertPaymentIssue } from "./paymentAlertService.js";
 import { isAllowedReturnOrigin, toMajorUnits } from "../utils/paddle.js";
 
 // Registry de providers
@@ -219,6 +221,124 @@ const paymentService = {
   },
 
   /**
+   * Promo anual/semestral: crea la orden de PayPal con el precio del servidor y
+   * deja la PaymentSession, así el webhook puede sumar los meses aunque el panel
+   * se cierre después de pagar.
+   */
+  async createRenewalPromoOrder({ organization, option }) {
+    const membership = await membershipService.getCurrentMembership(organization._id);
+    const offer = getRenewalPromoOffer({
+      planSlug: membership?.planId?.slug,
+      status: membership?.status,
+      currentPeriodEnd: membership?.currentPeriodEnd,
+    });
+    if (!offer) throw httpError(409, "La promo ya no está disponible para tu negocio");
+    const charge = renewalPromoCharge(offer, option);
+    if (!charge) throw httpError(400, "Opción inválida");
+
+    const orderId = await providers.paypal.createOrder({
+      amount: charge.amount,
+      currency: offer.currency,
+      description: `AgenditApp - Plan ${offer.planName} ${charge.label}`,
+      customId: String(organization._id),
+    });
+    await PaymentSession.create({
+      provider: "paypal",
+      sessionId: `pp_${orderId}`,
+      organizationId: organization._id,
+      planId: membership.planId._id,
+      membershipId: membership._id,
+      amount: charge.amount,
+      currency: offer.currency,
+      paymentMode: "once",
+      status: "created",
+      promoId: offer.id,
+      periodMonths: charge.months,
+    });
+    return { orderId };
+  },
+
+  /**
+   * Captura la orden de la promo y suma los meses. Las comprobaciones van ANTES
+   * de capturar: después el dinero ya se cobró.
+   * @returns {{ pending: boolean, currentPeriodEnd?: Date, subscriptionStatus?: string|null }}
+   */
+  async captureRenewalPromoOrder({ organization, orderId }) {
+    const organizationId = organization._id;
+    const session = await PaymentSession.findOne({
+      sessionId: `pp_${orderId}`, organizationId, promoId: { $type: "string" },
+    });
+    if (!session) throw httpError(404, "No encontramos este pago");
+
+    if (!session.processed) {
+      const alreadyPaid = await PaymentSession.exists({
+        organizationId, promoId: session.promoId, status: "succeeded", _id: { $ne: session._id },
+      });
+      if (alreadyPaid) throw httpError(409, "Ya pagaste esta promo. No te cobramos de nuevo.");
+      const current = await Membership.findOne({ organizationId }).sort({ createdAt: -1 });
+      if (String(current?.planId) !== String(session.planId)) {
+        throw httpError(409, "Tu plan cambió. Recarga la página para ver la promo actual; no te cobramos.");
+      }
+
+      const parsed = await providers.paypal.verifyOrderCapture(orderId, { amount: session.amount, currency: session.currency });
+      if (parsed.captureStatus !== "COMPLETED") return { pending: true };
+      try {
+        await this.processPaymentEvent({ provider: "paypal", paymentMode: "once", ...parsed });
+      } catch (err) {
+        // Ya se cobró: el webhook PAYMENT.CAPTURE.COMPLETED lo reintenta.
+        await alertPaymentIssue(
+          "promo cobrada sin aplicar",
+          `Se cobró la orden ${orderId} (negocio ${organization.name}, ${organizationId}) pero no se pudieron sumar los meses: ${err.message}\nEl webhook de PayPal lo reintenta; verifica que la membresía quede extendida.`,
+        );
+        return { pending: true };
+      }
+    }
+
+    const membership = await Membership.findOne({ organizationId }).sort({ createdAt: -1 }).lean();
+    return {
+      pending: false,
+      currentPeriodEnd: membership.currentPeriodEnd,
+      subscriptionStatus: membership.replacedSubscription?.status || null,
+    };
+  },
+
+  /**
+   * Cancela en PayPal la suscripción que reemplazó un pago anticipado. Nunca lanza:
+   * si falla queda "pending", avisa a AgenditApp (al primer fallo y luego ~1 vez al
+   * día) y el job de PayPal reintenta.
+   */
+  async cancelReplacedSubscription(membership) {
+    const replaced = membership?.replacedSubscription;
+    if (!replaced?.id || replaced.status !== "pending") return;
+    const filter = { _id: membership._id, "replacedSubscription.id": replaced.id };
+    try {
+      await providers.paypal.cancelSubscription(replaced.id, "Reemplazada por un pago anticipado en AgenditApp");
+      await Membership.updateOne(filter, {
+        $set: { "replacedSubscription.status": "cancelled", "replacedSubscription.cancelledAt": new Date(), "replacedSubscription.lastError": null },
+      });
+      console.log(`[Payment] Suscripción ${replaced.id} cancelada (pago anticipado)`);
+    } catch (err) {
+      await Membership.updateOne(filter, {
+        $set: { "replacedSubscription.lastError": err.message },
+        $inc: { "replacedSubscription.attempts": 1 },
+      }).catch((e) => console.error("[Payment] No se pudo guardar el fallo de cancelación:", e.message));
+      if ((replaced.attempts || 0) % 48 === 0) {
+        await alertPaymentIssue(
+          "suscripción sin cancelar",
+          `El negocio ${membership.organizationId} pagó la promo, pero no se pudo cancelar su suscripción ${replaced.id}: ${err.message}\nSe reintenta cada 30 minutos. Si sigue fallando, cancélala en PayPal.`,
+        );
+      }
+    }
+  },
+
+  /** Job: reintenta las cancelaciones que fallaron. */
+  async retryReplacedSubscriptions() {
+    const pending = await Membership.find({ "replacedSubscription.status": "pending" });
+    for (const membership of pending) await this.cancelReplacedSubscription(membership);
+    return pending.length;
+  },
+
+  /**
    * Procesar webhook/confirmación (IDEMPOTENTE).
    * Orden crítico: activar membresía ANTES de crear el PaymentEvent.
    * Si la activación falla, el PaymentEvent no se crea → el provider puede reintentar.
@@ -287,8 +407,29 @@ const paymentService = {
     const planId = session?.planId ?? fallbackPlanId;
     const resolvedPaymentMode = paymentMode || session?.paymentMode || "subscription";
 
+    // Suscripción que un pago anticipado ya reemplazó: sus avisos no tocan la
+    // membresía (un cobro tardío no debe acortarla, ni una suspensión bloquearla).
+    const fromReplacedSubscription = providerName === "paypal" && subscriptionId
+      ? Boolean(await Membership.exists({ organizationId: orgId, "replacedSubscription.id": subscriptionId }))
+      : false;
+    let extendedMembership = null;
+
     // 3. Activar o gestionar membresía según status
-    if (status === "succeeded") {
+    if (fromReplacedSubscription) {
+      console.warn(`[Payment] ${type} de la suscripción reemplazada ${subscriptionId}: no cambia la membresía`);
+    } else if (status === "succeeded" && session?.periodMonths) {
+      if (Number(amount) < session.amount) {
+        throw new Error(`${sessionId}: se cobró ${amount}, menos que ${session.amount}`);
+      }
+      extendedMembership = await membershipService.extendPrepaidPeriod({
+        organizationId: orgId,
+        months: session.periodMonths,
+        paymentRef: sessionId,
+        paymentAmount: amount,
+        provider: providerName,
+      });
+      console.log(`[Payment] Org ${orgId}: +${session.periodMonths} meses, vence ${extendedMembership.currentPeriodEnd.toISOString()}`);
+    } else if (status === "succeeded") {
       console.log(`[Payment] Activando membresía para org ${orgId}, plan ${planId} (mode: ${resolvedPaymentMode})`);
       await membershipService.activatePaidPlan({
         organizationId: orgId,
@@ -305,8 +446,10 @@ const paymentService = {
       });
       console.log(`[Payment] Membresía activada para org ${orgId}`);
     } else if (status === "suspended") {
-      const membership = await Membership.findOne({ organizationId: orgId });
-      if (membership) {
+      const membership = await Membership.findOne({ organizationId: orgId }).sort({ createdAt: -1 });
+      // Con días pagados por delante no se bloquea: la membresía vence sola por fecha.
+      const stillPaid = membership?.currentPeriodEnd && membership.currentPeriodEnd > new Date();
+      if (membership && !stillPaid) {
         await membershipService.suspendMembership(membership._id, "Suscripción PayPal suspendida por falta de pago");
       }
     } else if (status === "linked" && subscriptionId && subscriptionField) {
@@ -377,6 +520,14 @@ const paymentService = {
         firstPayment: previousPaid === 0,
         occurredAt: event.createdAt,
       });
+    }
+
+    if (extendedMembership) await this.cancelReplacedSubscription(extendedMembership);
+    if (fromReplacedSubscription && status === "succeeded") {
+      await alertPaymentIssue(
+        "cobro de una suscripción reemplazada",
+        `El negocio ${orgId} ya había pagado la promo y PayPal registró un cobro de ${amount} ${currency} de su suscripción anterior ${subscriptionId}.\nNo se sumó tiempo: devuelve el cobro en PayPal o suma ese mes a mano.`,
+      );
     }
 
     // 5. Actualizar estado de la sesión (solo si existe)

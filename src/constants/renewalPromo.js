@@ -1,8 +1,9 @@
 // constants/renewalPromo.js
 //
 // Promo "Asegura tu 2027" (dic 2026): pop-up en la agenda del DUEÑO de los negocios
-// que pagan, ofreciendo el plan anual (2 meses gratis) o semestral. El cobro sigue
-// siendo manual: el botón abre WhatsApp con AgenditApp. Para la "última llamada" de
+// que pagan, ofreciendo el plan anual (2 meses gratis) o semestral. Se paga con
+// PayPal en el mismo pop-up (paymentService.createRenewalPromoOrder) o por
+// WhatsApp con AgenditApp (transferencia, registro manual). Para la "última llamada" de
 // enero basta con cambiar `endsAt` (y los textos del modal); para apagarla, una
 // fecha pasada.
 //
@@ -70,6 +71,13 @@ export function getRenewalPromoOffer({
     daysLeft,
     snoozeDays,
   };
+}
+
+/** Lo que se cobra y los meses que suma cada opción; null si la opción no existe. */
+export function renewalPromoCharge(offer, option) {
+  if (option === "annual") return { amount: offer.annual, months: 12, label: "anual" };
+  if (option === "semiannual") return { amount: offer.semiannual, months: 6, label: "semestral" };
+  return null;
 }
 
 /**

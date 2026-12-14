@@ -110,6 +110,12 @@ const paypalSubscriptionSyncJob = cron.schedule(
     } catch (err) {
       console.error("[PayPal Sync] Error general en el job:", err);
     }
+    // Suscripciones que un pago anticipado reemplazó y aún no se pudieron cancelar
+    try {
+      await paymentService.retryReplacedSubscriptions();
+    } catch (err) {
+      console.error("[PayPal Sync] Error reintentando cancelaciones:", err);
+    }
   },
   { scheduled: false }
 );
