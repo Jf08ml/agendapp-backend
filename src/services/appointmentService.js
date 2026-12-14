@@ -77,8 +77,13 @@ export async function recordConfirmationOutcome(appointmentIds, status, errorMes
         $set: {
           waConfirmationStatus: status,
           waConfirmationSentAt: new Date(),
-          waConfirmationError: errorMessage ? String(errorMessage).slice(0, 500) : undefined,
-          waConfirmationMessageId: messageId || undefined,
+          ...(errorMessage && { waConfirmationError: String(errorMessage).slice(0, 500) }),
+          ...(messageId && { waConfirmationMessageId: messageId }),
+        },
+        // Un reintento que sale no debe conservar el error del intento anterior
+        $unset: {
+          ...(!errorMessage && { waConfirmationError: 1 }),
+          ...(!messageId && { waConfirmationMessageId: 1 }),
         },
       }
     );

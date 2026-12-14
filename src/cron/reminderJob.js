@@ -2,6 +2,7 @@ import cron from "node-cron";
 import appointmentService from "../services/appointmentService.js";
 import enrollmentService from "../services/enrollmentService.js";
 import employeeReminderService from "../services/employeeReminderService.js";
+import { retryFailedConfirmations } from "../services/confirmationRetryService.js";
 
 /**
  * Sistema de Recordatorios Inteligente
@@ -30,7 +31,12 @@ const reminderJob = () => {
       console.log(
         `[${now.toISOString()}] 🔔 Ejecutando verificación de recordatorios (Hora Colombia)`
       );
-      appointmentService.sendDailyReminders();
+      // Después de los recordatorios: reintentar las confirmaciones que fallaron con
+      // WhatsApp desconectado (quien ya recibió el recordatorio no la necesita)
+      appointmentService
+        .sendDailyReminders()
+        .then(() => retryFailedConfirmations())
+        .catch((e) => console.error("[reminderJob] Error reintentando confirmaciones:", e?.message || e));
       // Recordatorios de clases grupales (mismo intervalo)
       enrollmentService.sendClassReminders().catch((e) =>
         console.error("[reminderJob] Error en recordatorios de clases:", e?.message || e)
