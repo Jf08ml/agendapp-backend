@@ -34,7 +34,8 @@ export async function notifyPromoPaid({ membershipId, months, amount, currency, 
     };
 
     const [owner, internal] = await Promise.all([
-      sendMail({ to: org.email, ...buildPromoPaidEmail(data) }),
+      // Copia oculta al buzón de la plataforma: lo enviado por SMTP no queda en «Enviados»
+      sendMail({ to: org.email, bcc: process.env.SMTP_USER, ...buildPromoPaidEmail(data) }),
       sendMail({ to: process.env.PLATFORM_ALERT_EMAIL || process.env.SMTP_USER, ...buildPromoPaidInternalEmail(data) }),
     ]);
     if (!owner.ok) console.error(`[Payment] Confirmación al dueño no enviada (org ${org._id}):`, owner.error || owner.skipped);

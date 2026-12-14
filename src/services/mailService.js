@@ -33,10 +33,10 @@ function getTransporter() {
  * Envía un correo. Nunca lanza: devuelve el resultado para que el caller lo
  * registre sin romper el flujo principal (registro, login…).
  *
- * @param {{ to: string, subject: string, html: string, text: string, replyTo?: string }} mail
+ * @param {{ to: string, subject: string, html: string, text: string, replyTo?: string, bcc?: string }} mail
  * @returns {Promise<{ ok: boolean, messageId?: string, skipped?: string, error?: string }>}
  */
-export async function sendMail({ to, subject, html, text, replyTo }) {
+export async function sendMail({ to, subject, html, text, replyTo, bcc }) {
   if (!to) return { ok: false, skipped: "no_recipient" };
   if (!isMailConfigured()) {
     console.warn("[mail] SMTP no configurado; no se envía:", subject);
@@ -52,6 +52,7 @@ export async function sendMail({ to, subject, html, text, replyTo }) {
     const info = await getTransporter().sendMail({
       from,
       to,
+      ...(bcc ? { bcc } : {}),
       subject,
       html,
       text,
