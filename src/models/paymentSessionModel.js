@@ -12,7 +12,7 @@ const paymentSessionSchema = new mongoose.Schema(
 
     currency: { type: String, default: "USD" },
     amount: { type: Number },
-    status: { type: String, default: "created" }, // created | succeeded | failed
+    status: { type: String, default: "created" }, // created | pending (cobrado, en revisión) | succeeded | failed
     processed: { type: Boolean, default: false },
     processedAt: { type: Date },
     processedEventIds: [{ type: String }], // IDs de eventos ya procesados para evitar duplicados

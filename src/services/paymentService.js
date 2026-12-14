@@ -221,6 +221,17 @@ const paymentService = {
     });
   },
 
+  /** Lanza 409 si el negocio ya pagó esta promo o tiene un pago en revisión. */
+  async assertPromoNotPaid({ organizationId, promoId, exceptSessionId }) {
+    const other = await PaymentSession.findOne({
+      organizationId, promoId, status: { $in: ["succeeded", "pending"] }, _id: { $ne: exceptSessionId },
+    }).lean();
+    if (!other) return;
+    throw httpError(409, other.status === "pending"
+      ? "Ya tienes un pago de esta promo en revisión. Tu plan se extenderá cuando PayPal lo confirme; no vuelvas a pagar."
+      : "Ya pagaste esta promo. No te cobramos de nuevo.");
+  },
+
   /**
    * Promo anual/semestral: crea la orden de PayPal con el precio del servidor y
    * deja la PaymentSession, así el webhook puede sumar los meses aunque el panel
@@ -236,6 +247,7 @@ const paymentService = {
     if (!offer) throw httpError(409, "La promo ya no está disponible para tu negocio");
     const charge = renewalPromoCharge(offer, option);
     if (!charge) throw httpError(400, "Opción inválida");
+    await this.assertPromoNotPaid({ organizationId: organization._id, promoId: offer.id, exceptSessionId: null });
 
     const orderId = await providers.paypal.createOrder({
       amount: charge.amount,
@@ -272,21 +284,26 @@ const paymentService = {
     if (!session) throw httpError(404, "No encontramos este pago");
 
     if (!session.processed) {
-      const alreadyPaid = await PaymentSession.exists({
-        organizationId, promoId: session.promoId, status: "succeeded", _id: { $ne: session._id },
-      });
-      if (alreadyPaid) throw httpError(409, "Ya pagaste esta promo. No te cobramos de nuevo.");
+      await this.assertPromoNotPaid({ organizationId, promoId: session.promoId, exceptSessionId: session._id });
       const current = await Membership.findOne({ organizationId }).sort({ createdAt: -1 });
       if (String(current?.planId) !== String(session.planId)) {
         throw httpError(409, "Tu plan cambió. Recarga la página para ver la promo actual; no te cobramos.");
       }
 
       const parsed = await providers.paypal.verifyOrderCapture(orderId, { amount: session.amount, currency: session.currency });
-      if (parsed.captureStatus !== "COMPLETED") return { pending: true };
+      // "pending" impide pagar dos veces mientras tanto; no pisa un "succeeded" del webhook
+      const markPending = () =>
+        PaymentSession.updateOne({ _id: session._id, processed: false }, { $set: { status: "pending" } })
+          .catch((e) => console.error("[Payment] No se pudo marcar el pago en revisión:", e.message));
+      if (parsed.captureStatus !== "COMPLETED") {
+        await markPending();
+        return { pending: true };
+      }
       try {
         await this.processPaymentEvent({ provider: "paypal", paymentMode: "once", ...parsed });
       } catch (err) {
         // Ya se cobró: el webhook PAYMENT.CAPTURE.COMPLETED lo reintenta.
+        await markPending();
         await alertPaymentIssue(
           "promo cobrada sin aplicar",
           `Se cobró la orden ${orderId} (negocio ${organization.name}, ${organizationId}) pero no se pudieron sumar los meses: ${err.message}\nEl webhook de PayPal lo reintenta; verifica que la membresía quede extendida.`,
