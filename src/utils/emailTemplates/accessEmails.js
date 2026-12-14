@@ -7,7 +7,7 @@ import { ACCESS_CODE_TTL_MINUTES } from "../accountAccess.js";
 
 const FONT = "'Poppins','Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
-const escapeHtml = (v) =>
+export const escapeHtml = (v) =>
   String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -15,7 +15,7 @@ const escapeHtml = (v) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-function frame({ subject, preheader, inner, footerNote }) {
+export function frame({ subject, preheader, inner, footerNote }) {
   return `<!doctype html>
 <html lang="es">
 <head>
@@ -55,7 +55,7 @@ function frame({ subject, preheader, inner, footerNote }) {
 </html>`;
 }
 
-const button = (url, label) => `
+export const button = (url, label) => `
               <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:24px auto 8px;">
                 <tr><td align="center" bgcolor="${BRAND.blue}" style="border-radius:10px;">
                   <a href="${escapeHtml(url)}" style="display:inline-block;padding:15px 34px;font-family:${FONT};font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">${escapeHtml(label)}</a>

@@ -13,6 +13,7 @@ import PayPalPaymentProvider from "./paymentProviders/PayPalPaymentProvider.js";
 import PaddlePaymentProvider from "./paymentProviders/PaddlePaymentProvider.js";
 import { getRenewalPromoOffer, renewalPromoCharge } from "../constants/renewalPromo.js";
 import { alertPaymentIssue } from "./paymentAlertService.js";
+import { notifyPromoPaid } from "./promoPaymentNotifier.js";
 import { isAllowedReturnOrigin, toMajorUnits } from "../utils/paddle.js";
 
 // Registry de providers
@@ -522,7 +523,18 @@ const paymentService = {
       });
     }
 
-    if (extendedMembership) await this.cancelReplacedSubscription(extendedMembership);
+    if (extendedMembership) {
+      await this.cancelReplacedSubscription(extendedMembership);
+      // Sin esperar: el SMTP no debe retrasar la confirmación en pantalla. Solo llega
+      // aquí quien creó el PaymentEvent, así que los correos salen una vez por pago.
+      notifyPromoPaid({
+        membershipId: extendedMembership._id,
+        months: session.periodMonths,
+        amount: event.amount,
+        currency: event.currency,
+        reference: eventId.replace(/^capture_/, ""),
+      });
+    }
     if (fromReplacedSubscription && status === "succeeded") {
       await alertPaymentIssue(
         "cobro de una suscripción reemplazada",
