@@ -8,6 +8,7 @@
 //   pp_{orderId}          →  pago único
 
 import PaymentProvider from "./PaymentProvider.js";
+import { orderAmountProblem } from "../../utils/paypalOrder.js";
 
 const PAYPAL_BASE = {
   sandbox: "https://api-m.sandbox.paypal.com",
@@ -96,9 +97,11 @@ export default class PayPalPaymentProvider extends PaymentProvider {
    * El capture se hace en el backend para evitar fallos del SDK cliente.
    *
    * @param {string} orderId  - data.orderID del onApprove del SDK
+   * @param {{ amount: number, currency: string }} expected - precio según el servidor;
+   *        si la orden no lo cubre se rechaza SIN capturar (no se cobra).
    * @returns {{ eventId, type, sessionId, amount, currency, status, raw }}
    */
-  async verifyOrderCapture(orderId) {
+  async verifyOrderCapture(orderId, expected) {
     const token = await this._getToken();
 
     // Obtener estado actual de la orden
@@ -110,6 +113,14 @@ export default class PayPalPaymentProvider extends PaymentProvider {
       throw new Error(`PayPal get order error ${getRes.status}: ${JSON.stringify(err)}`);
     }
     let order = await getRes.json();
+
+    const problem = orderAmountProblem(order, expected);
+    if (problem) {
+      console.error(`[PayPal] Orden ${orderId} rechazada (${order.status}): ${problem}`);
+      const err = new Error("El monto del pago no corresponde al plan. Recarga la página e intenta de nuevo.");
+      err.status = 400;
+      throw err;
+    }
 
     // Si está APPROVED (no capturada aún), capturar en el backend
     if (order.status === "APPROVED") {

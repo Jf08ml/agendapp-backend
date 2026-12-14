@@ -1,4 +1,6 @@
 // controllers/paymentController.js
+import mongoose from "mongoose";
+import Plan from "../models/planModel.js";
 import paymentService from "../services/paymentService.js";
 import { runPaypalSubscriptionSync } from "../cron/paypalSubscriptionSyncJob.js";
 import sendResponse from "../utils/sendResponse.js";
@@ -48,7 +50,8 @@ const paymentController = {
   subscriptionCreated: async (req, res) => {
     try {
       const { subscriptionId } = req.body;
-      const organizationId = req.user?.organizationId || req.body.organizationId;
+      // verifyToken ya exige que la sesión sea de req.organization (ORG_MISMATCH)
+      const organizationId = req.organization?._id;
 
       if (!subscriptionId || !organizationId) {
         return sendResponse(res, 400, null, "Faltan campos: subscriptionId, organizationId");
@@ -99,15 +102,19 @@ const paymentController = {
   orderCaptured: async (req, res) => {
     try {
       const { orderId, planId } = req.body;
-      const organizationId = req.user?.organizationId || req.body.organizationId;
+      const organizationId = req.organization?._id;
 
       if (!orderId || !planId || !organizationId) {
         return sendResponse(res, 400, null, "Faltan campos: orderId, planId, organizationId");
       }
 
-      // Verificar captura en PayPal
+      const plan = mongoose.isValidObjectId(planId) ? await Plan.findById(planId).lean() : null;
+      if (!plan) return sendResponse(res, 404, null, "Plan no disponible");
+
+      // Verificar monto y capturar en PayPal. La orden la arma el navegador: sin
+      // comparar con el precio del plan, un pago de $1 activaba cualquiera.
       const provider = paymentService.getProvider("paypal");
-      const parsed = await provider.verifyOrderCapture(orderId);
+      const parsed = await provider.verifyOrderCapture(orderId, { amount: plan.price, currency: plan.currency });
 
       // Activar membresía (idempotente gracias al eventId)
       const result = await paymentService.recordOrderCapture({
@@ -126,7 +133,7 @@ const paymentController = {
       sendResponse(res, 200, result, "Pago único activado exitosamente");
     } catch (error) {
       console.error("[Payment] Error procesando pago único PayPal:", error);
-      sendResponse(res, 500, null, error.message);
+      sendResponse(res, error.status || 500, null, error.message);
     }
   },
 

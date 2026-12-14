@@ -1,7 +1,7 @@
 // routes/paymentRoutes.js
 import { Router } from "express";
 import paymentController from "../controllers/paymentController.js";
-import { verifyToken, requireAdmin } from "../middleware/authMiddleware.js";
+import { verifyToken, requireAdmin, requireSuperAdmin } from "../middleware/authMiddleware.js";
 import { organizationResolver } from "../middleware/organizationResolver.js";
 
 const router = Router();
@@ -15,21 +15,22 @@ router.post("/paddle/checkout", organizationResolver, verifyToken, paymentContro
 router.post("/paddle/portal", organizationResolver, verifyToken, requireAdmin, paymentController.paddlePortal);
 
 // PayPal SDK: el frontend avisa después de que el usuario aprueba
-router.post("/paypal/subscription-created", verifyToken, paymentController.subscriptionCreated);
-router.post("/paypal/order-captured", verifyToken, paymentController.orderCaptured);
+router.post("/paypal/subscription-created", organizationResolver, verifyToken, paymentController.subscriptionCreated);
+router.post("/paypal/order-captured", organizationResolver, verifyToken, paymentController.orderCaptured);
 
-// Manual
-router.post("/checkout", verifyToken, paymentController.createCheckout);
-router.post("/manual-confirm", verifyToken, paymentController.confirmManualPayment);
-router.get("/history/:organizationId", verifyToken, paymentController.getPaymentHistory);
+// Manual (solo superadmin: confirman o renuevan pagos sin cobrar nada; antes
+// bastaba la sesión de cualquier negocio)
+router.post("/checkout", verifyToken, requireSuperAdmin, paymentController.createCheckout);
+router.post("/manual-confirm", verifyToken, requireSuperAdmin, paymentController.confirmManualPayment);
+router.get("/history/:organizationId", verifyToken, requireSuperAdmin, paymentController.getPaymentHistory);
 
 // Superadmin: diagnóstico de configuración PayPal
-router.get("/paypal/diagnose", verifyToken, paymentController.diagnosePaypal);
+router.get("/paypal/diagnose", verifyToken, requireSuperAdmin, paymentController.diagnosePaypal);
 
 // Superadmin: renovación manual por subscriptionId (para webhooks perdidos)
-router.post("/paypal/renew-by-subscription", verifyToken, paymentController.renewBySubscription);
+router.post("/paypal/renew-by-subscription", verifyToken, requireSuperAdmin, paymentController.renewBySubscription);
 
 // Superadmin: sync activo de suscripciones PayPal (safety net para webhooks perdidos)
-router.post("/paypal/sync-subscriptions", verifyToken, paymentController.syncPaypalSubscriptions);
+router.post("/paypal/sync-subscriptions", verifyToken, requireSuperAdmin, paymentController.syncPaypalSubscriptions);
 
 export default router;
