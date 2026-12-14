@@ -1620,6 +1620,17 @@ const appointmentService = {
           return { ok: 0, skipped: appointments.length };
         }
 
+        // 🔌 Sesión de WhatsApp Web caída: no enviar ni marcar. El microservicio acepta
+        // el lote aunque la sesión esté desconectada (responde ok y cada mensaje falla
+        // después), así que la cita quedaba con el recordatorio "enviado" y se perdía.
+        // Sin marcar, el catch-up la retoma en cuanto la sesión vuelva, si aún no empezó.
+        if (!isMeta && !(await whatsappService.isClientReady(orgClientId))) {
+          console.warn(
+            `[${org.name}] [${label}] WhatsApp desconectado: ${appointments.length} recordatorio(s) quedan pendientes hasta que vuelva a conectarse.`
+          );
+          return { ok: 0, skipped: appointments.length };
+        }
+
         // 📊 Tope mensual de citas con WhatsApp: fuera del cupo no se recuerda.
         // reminderSent no se marca, pero el cupo del mes no se libera, así que
         // esas citas simplemente se vuelven a descartar en las pasadas siguientes.

@@ -94,6 +94,18 @@ export const reminderService = {
         continue;
       }
 
+      // 🔌 Sesión caída: el microservicio acepta el lote igual y los mensajes se
+      // pierden, pero las citas quedaban marcadas como recordadas (ver sendDailyReminders).
+      if (!dryRun && !isMeta && !(await whatsappService.isClientReady(clientId))) {
+        console.warn(`[${_orgId}] WhatsApp desconectado, ${appts.length} recordatorio(s) sin enviar.`);
+        if (orgId) {
+          throw new Error(
+            "WhatsApp está desconectado. Vuelve a vincularlo en Gestionar WhatsApp y envía los recordatorios de nuevo."
+          );
+        }
+        continue;
+      }
+
       // 🔧 FIX: Usar la timezone de la organización para los formatos de fecha
       const timezone = org?.timezone || "America/Bogota";
 
