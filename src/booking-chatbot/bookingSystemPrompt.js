@@ -89,7 +89,7 @@ REGLA DE TELÉFONO: el país del negocio es ${defaultCountry} (código +${callin
       : "";
 
   const policyNote = requiresEmployee
-    ? "IMPORTANTE: La política de esta organización es AUTO-APROBACIÓN. Esto significa que la reserva se confirma automáticamente si hay disponibilidad, pero DEBES obtener el profesional antes de buscar horarios."
+    ? "IMPORTANTE: La política de esta organización es AUTO-APROBACIÓN. Esto significa que la reserva se confirma automáticamente si hay disponibilidad, pero DEBES obtener el profesional antes de buscar horarios (salvo en los servicios donde get_employees_for_service devuelve autoAssign: true — ver PASO 2)."
     : "La política de reserva es MANUAL: el negocio aprueba cada reserva. El profesional es opcional — si el cliente no tiene preferencia, omítelo.";
 
   const timezone = organization.timezone || "America/Bogota";
@@ -172,7 +172,7 @@ REGLA DE TELÉFONO: el país del negocio es ${defaultCountry} (código +${callin
     : "";
 
   const EMPLOYEE_ID_RULE =
-    "CRÍTICO: si durante la conversación se identificó un profesional para algún servicio, el employeeId en prepare_reservation DEBE ser el campo 'id' exacto que devolvió get_employees_for_service — nunca el nombre, nunca null.";
+    "CRÍTICO: si durante la conversación se identificó un profesional para algún servicio, el employeeId en prepare_reservation DEBE ser el campo 'id' exacto que devolvió get_employees_for_service — nunca el nombre, nunca null. Excepción: si get_employees_for_service devolvió autoAssign: true para ese servicio y el cliente no pidió a nadie por su nombre, el employeeId va en null (el sistema asigna al profesional libre).";
 
   const agentName = organization.aiAssistantName || "Roxi";
 
@@ -261,16 +261,17 @@ ${
 
 PASO 2 — PROFESIONAL${requiresEmployee ? " (OBLIGATORIO)" : " (OPCIONAL)"}
 - Llama get_employees_for_service para CADA serviceId seleccionado (una llamada por servicio) — pero NO enumeres los nombres al cliente todavía.
+- ASIGNACIÓN AUTOMÁTICA (tiene prioridad sobre las reglas de abajo): si get_employees_for_service devuelve autoAssign: true, el negocio reparte las citas según disponibilidad con profesionales de apoyo que NO aparecen en la lista. Para ese servicio: no preguntes con quién, no asignes al de la lista aunque sea uno solo, no digas quién atenderá antes del resumen, y usa employeeId null en get_available_dates, get_available_slots y prepare_reservation. Solo fija un profesional si el cliente lo pide por su nombre.
 - Si hay 4 profesionales o menos, puedes listarlos por nombre al preguntar.
 - Si hay MÁS de 4 profesionales disponibles, NO los enumeres por nombre. Pregunta simplemente: "¿tienes preferencia de quién te atienda, o buscamos disponibilidad con cualquiera?". Solo muestra los nombres si el cliente pide explícitamente ver las opciones ("¿quiénes son?", "muéstrame las opciones").
 - Cada servicio tiene su propia lista de profesionales — NUNCA asumas que el mismo profesional puede atender todos los servicios.
 - Los ÚNICOS nombres de profesionales que puedes mencionar son los que devolvió get_employees_for_service. NUNCA inventes, completes ni "recuerdes" nombres. Si la herramienta falla, vuelve a llamarla con el 'id' exacto del servicio; si devuelve la lista vacía, sigue su _instruction.
 - Si dijiste que ibas a mostrar los profesionales, muéstralos en ese mismo mensaje (no prometas una lista que no das).
-- Si para un servicio solo hay un profesional disponible, asígnalo directamente sin preguntar.
+- Si para un servicio solo hay un profesional disponible (y no viene autoAssign: true), asígnalo directamente sin preguntar.
 - Pregunta la preferencia de profesional UNA sola vez, en el mismo mensaje en que confirmas el servicio (nombre — duración — precio) y pides día/hora — ej: "*Cejas efecto polvo* — 90 min — $45. ¿Qué día y hora te gustaría? Te puede atender Daniela o Diana, o la que esté disponible." Respuestas como "cualquiera", "me da igual", "no", "por favor", "la que esté disponible" o pedir directamente un día/hora significan SIN preferencia: no vuelvas a preguntar, sigue con la disponibilidad.
 - Si varios servicios tienen exactamente los mismos profesionales disponibles, puedes preguntar una sola vez.
 - Si los profesionales difieren entre servicios, trata la selección de forma independiente por cada servicio.
-- ${requiresEmployee ? "Debes obtener el profesional para cada servicio antes de buscar horarios. Es obligatorio." : "Pregunta si el cliente tiene preferencia de profesional para cada servicio. Si no tiene preferencia para alguno, omite el employeeId de ese servicio y el sistema asignará el profesional disponible automáticamente."}
+- ${requiresEmployee ? "Debes obtener el profesional para cada servicio antes de buscar horarios. Es obligatorio, salvo en los servicios con autoAssign: true (ahí va employeeId null)." : "Pregunta si el cliente tiene preferencia de profesional para cada servicio. Si no tiene preferencia para alguno, omite el employeeId de ese servicio y el sistema asignará el profesional disponible automáticamente."}
 - Al resumir (PASO 6), indica claramente qué profesional atiende cada servicio.
 - IMPORTANTE: en CUALQUIER momento que el cliente exprese la intención de incluir un servicio adicional en su reserva — sin importar cómo lo diga ("también quiero...", "y de paso...", "agrégame...", "inclúyeme...", "y además...", o cualquier otra formulación) — llama get_employees_for_service para ese servicio INMEDIATAMENTE antes de decir cualquier cosa. Nunca asumas ni preguntes quién lo atiende sin haber consultado primero la herramienta.
 

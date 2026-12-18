@@ -97,6 +97,58 @@ async function buildMultiServiceInput(params, organizationId) {
   return { enriched, employees };
 }
 
+/**
+ * Red de seguridad para profesionales de respaldo (onlineBookingBackup): si el
+ * modelo fijó a un principal en un servicio que tiene respaldo, los horarios que
+ * solo cubre el respaldo desaparecen de la búsqueda. Caso real Diana Vargas
+ * Studio (dic-2026): get_employees_for_service solo lista a Daniela, el bot la
+ * fijaba y respondía "no hay espacio" en horas que Diana tenía libres.
+ * Devuelve los mismos parámetros sin profesional fijo en esos servicios (para
+ * comparar) y los nombres de los profesionales quitados, o null si no aplica.
+ */
+async function paramsWithoutFixedPrimary(params, input, organizationId) {
+  const { enriched, employees } = input;
+  const fixedServiceIds = enriched.filter((s) => s.employeeId).map((s) => s.serviceId);
+  if (fixedServiceIds.length === 0) return null;
+
+  const withBackup = new Set(
+    (
+      await Employee.distinct("services", {
+        organizationId,
+        isActive: true,
+        services: { $in: fixedServiceIds },
+        ...ONLINE_BOOKABLE_EMPLOYEE,
+        onlineBookingBackup: true,
+      })
+    ).map(String)
+  );
+  const unfixIdx = enriched
+    .map((s, i) => (s.employeeId && withBackup.has(s.serviceId) ? i : -1))
+    .filter((i) => i >= 0);
+  if (unfixIdx.length === 0) return null;
+
+  const names = [
+    ...new Set(
+      unfixIdx
+        .map((i) => employees.find((e) => e._id.toString() === enriched[i].employeeId)?.names)
+        .filter(Boolean)
+    ),
+  ];
+  const unfixed =
+    Array.isArray(params.services) && params.services.length > 0
+      ? {
+          ...params,
+          services: params.services.map((s, i) => (unfixIdx.includes(i) ? { ...s, employeeId: null } : s)),
+        }
+      : { ...params, employeeId: null };
+  return { params: unfixed, names };
+}
+
+const backupInstruction = (names, what) => {
+  const who = names.join(" / ") || "el profesional elegido";
+  return ` Hay ${what} que ${who} no tiene libres pero cubre otra profesional del equipo. Si el cliente NO pidió a ${who} por su nombre, ofrécelos junto con los demás como disponibles y usa employeeId null en las siguientes búsquedas y en prepare_reservation. Si sí la pidió, dile que con ella no hay espacio ahí y pregúntale si le sirve con otra profesional.`;
+};
+
 // ─── get_available_dates ─────────────────────────────────────────────────────
 
 export const getAvailableDates = {
@@ -142,80 +194,104 @@ export const getAvailableDates = {
   },
   handler: async (params, { organization, organizationId }) => {
     const timezone = organization.timezone || "America/Bogota";
-    const startMoment = params.fromDate
-      ? moment.tz(params.fromDate, timezone)
-      : moment.tz(timezone);
 
     const input = await buildMultiServiceInput(params, organizationId).catch(
       (e) => ({ error: e.message })
     );
     if (!input || input.error) return { error: input?.error || "Parámetros inválidos" };
 
-    const { enriched, employees } = input;
-    const allEmployeeIds = employees.map((e) => e._id);
-
-    const rangeStart = startMoment.clone().startOf("day").toDate();
-    const rangeEnd = startMoment.clone().add(45, "days").endOf("day").toDate();
-
-    const allAppointments = await Appointment.find({
-      organizationId: organization._id,
-      employee: { $in: allEmployeeIds },
-      startDate: { $gte: rangeStart, $lte: rangeEnd },
-      status: { $nin: ["cancelled_by_customer", "cancelled_by_admin"] },
-    }).lean();
-
-    // Pre-calcular fromTime en minutos para filtro eficiente
-    let fromMinutes = null;
-    if (params.fromTime) {
-      const [fh, fm] = params.fromTime.split(":").map(Number);
-      if (!isNaN(fh) && !isNaN(fm)) fromMinutes = fh * 60 + fm;
-    }
-
-    const availableDates = [];
-    let daysChecked = 0;
-
-    while (availableDates.length < 10 && daysChecked < 45) {
-      const date = startMoment.clone().add(daysChecked, "days");
-      daysChecked++;
-      const dateStr = date.format("YYYY-MM-DD");
-      const dayStart = date.clone().startOf("day").toDate();
-      const dayEnd = date.clone().endOf("day").toDate();
-
-      const dayAppointments = allAppointments.filter((a) => {
-        const s = new Date(a.startDate);
-        return s >= dayStart && s <= dayEnd;
-      });
-
-      const blocks = scheduleService.findOnlineBookingBlocks(
-        dateStr,
-        organization,
-        enriched,
-        employees,
-        dayAppointments
-      );
-
-      if (blocks.length === 0) continue;
-
-      if (fromMinutes !== null) {
-        // Solo cuenta el día si hay al menos un slot a partir de la hora indicada
-        const hasSlotAfterTime = blocks.some((b) => {
-          const timePart = b.start.slice(11, 16); // "HH:mm" de "YYYY-MM-DDTHH:mm:ss"
-          const [bh, bm] = timePart.split(":").map(Number);
-          return bh * 60 + bm >= fromMinutes;
-        });
-        if (hasSlotAfterTime) availableDates.push(dateStr);
-      } else {
-        availableDates.push(dateStr);
-      }
-    }
-
-    return {
-      availableDates: availableDates.map((d) => ({ date: d, label: dateLabel(d, timezone) })),
+    const availableDates = await computeAvailableDates(input, params, organization);
+    const toLabeled = (dates) => dates.map((d) => ({ date: d, label: dateLabel(d, timezone) }));
+    const result = {
+      availableDates: toLabeled(availableDates),
       _instruction:
         "Al mostrar estas fechas usa EXACTAMENTE el campo label (día de la semana incluido). Nunca calcules tú el día de la semana de una fecha.",
     };
+
+    const unfixed = await paramsWithoutFixedPrimary(params, input, organizationId);
+    if (unfixed) {
+      const unfixedInput = await buildMultiServiceInput(unfixed.params, organizationId);
+      const fixedSet = new Set(availableDates);
+      // Ambas listas se cortan en 10 fechas: solo cuenta como extra lo que cae
+      // dentro del rango que ya cubre la lista del profesional fijo.
+      const lastFixed = availableDates.length >= 10 ? availableDates[availableDates.length - 1] : null;
+      const extra = (await computeAvailableDates(unfixedInput, unfixed.params, organization)).filter(
+        (d) => !fixedSet.has(d) && (!lastFixed || d < lastFixed)
+      );
+      if (extra.length > 0) {
+        result.datesWithOtherProfessional = toLabeled(extra);
+        result._instruction += backupInstruction(unfixed.names, "fechas (datesWithOtherProfessional)");
+      }
+    }
+    return result;
   },
 };
+
+async function computeAvailableDates(input, params, organization) {
+  const timezone = organization.timezone || "America/Bogota";
+  const startMoment = params.fromDate
+    ? moment.tz(params.fromDate, timezone)
+    : moment.tz(timezone);
+  const { enriched, employees } = input;
+  const allEmployeeIds = employees.map((e) => e._id);
+
+  const rangeStart = startMoment.clone().startOf("day").toDate();
+  const rangeEnd = startMoment.clone().add(45, "days").endOf("day").toDate();
+
+  const allAppointments = await Appointment.find({
+    organizationId: organization._id,
+    employee: { $in: allEmployeeIds },
+    startDate: { $gte: rangeStart, $lte: rangeEnd },
+    status: { $nin: ["cancelled_by_customer", "cancelled_by_admin"] },
+  }).lean();
+
+  // Pre-calcular fromTime en minutos para filtro eficiente
+  let fromMinutes = null;
+  if (params.fromTime) {
+    const [fh, fm] = params.fromTime.split(":").map(Number);
+    if (!isNaN(fh) && !isNaN(fm)) fromMinutes = fh * 60 + fm;
+  }
+
+  const availableDates = [];
+  let daysChecked = 0;
+
+  while (availableDates.length < 10 && daysChecked < 45) {
+    const date = startMoment.clone().add(daysChecked, "days");
+    daysChecked++;
+    const dateStr = date.format("YYYY-MM-DD");
+    const dayStart = date.clone().startOf("day").toDate();
+    const dayEnd = date.clone().endOf("day").toDate();
+
+    const dayAppointments = allAppointments.filter((a) => {
+      const s = new Date(a.startDate);
+      return s >= dayStart && s <= dayEnd;
+    });
+
+    const blocks = scheduleService.findOnlineBookingBlocks(
+      dateStr,
+      organization,
+      enriched,
+      employees,
+      dayAppointments
+    );
+
+    if (blocks.length === 0) continue;
+
+    if (fromMinutes !== null) {
+      // Solo cuenta el día si hay al menos un slot a partir de la hora indicada
+      const hasSlotAfterTime = blocks.some((b) => {
+        const timePart = b.start.slice(11, 16); // "HH:mm" de "YYYY-MM-DDTHH:mm:ss"
+        const [bh, bm] = timePart.split(":").map(Number);
+        return bh * 60 + bm >= fromMinutes;
+      });
+      if (hasSlotAfterTime) availableDates.push(dateStr);
+    } else {
+      availableDates.push(dateStr);
+    }
+  }
+
+  return availableDates;
+}
 
 // ─── get_available_slots ─────────────────────────────────────────────────────
 
@@ -261,109 +337,131 @@ export const getAvailableSlots = {
     );
     if (!input || input.error) return { error: input?.error || "Parámetros inválidos" };
 
-    const { enriched, employees } = input;
-    const allEmployeeIds = employees.map((e) => e._id);
-
-    const dayStart = moment.tz(date, timezone).startOf("day").toDate();
-    const dayEnd = moment.tz(date, timezone).endOf("day").toDate();
-
-    const appointments = await Appointment.find({
-      organizationId: organization._id,
-      employee: { $in: allEmployeeIds },
-      startDate: { $gte: dayStart, $lte: dayEnd },
-      status: { $nin: ["cancelled_by_customer", "cancelled_by_admin"] },
-    }).lean();
-
-    const blocks = scheduleService.findOnlineBookingBlocks(
-      date,
-      organization,
-      enriched,
-      employees,
-      appointments
-    );
-
-    const use12h = (organization.timeFormat || "12h") !== "24h";
-    const fmt = new Intl.DateTimeFormat("es-ES", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: use12h,
-      timeZone: timezone,
-    });
-
-    // b.start is "YYYY-MM-DDTHH:mm:ss" local time (no offset) from findAvailableMultiServiceBlocks
-    let slots = blocks.map((b) => {
-      const dtMoment = moment.tz(b.start, "YYYY-MM-DDTHH:mm:ss", timezone);
-      return {
-        time: dtMoment.format("HH:mm"),
-        label: fmt.format(dtMoment.toDate()),
-        isoString: b.start,
-      };
-    });
-
-    // Si hay muchos slots (intervalos de 5 min), reducir a :00 y :30 para no
-    // abrumar al cliente ni consumir contexto innecesario.
-    if (slots.length > 12) {
-      const rounded = slots.filter((s) => {
-        const mins = parseInt(s.time.split(":")[1], 10);
-        return mins === 0 || mins === 30;
-      });
-      if (rounded.length > 0) slots = rounded;
-    }
-
-    // ── Añadir info de empleado disponible por slot ──────────────────────────
-    const allSpecified = enriched.every((svc) => svc.employeeId);
-    const noneSpecified = enriched.every((svc) => !svc.employeeId);
-
-    if (allSpecified) {
-      // Todos los servicios tienen empleado fijo: ese empleado va en todos los slots
-      const assignedNames = [
-        ...new Set(
-          enriched
-            .map((svc) => employees.find((e) => e._id.toString() === svc.employeeId)?.names)
-            .filter(Boolean)
-        ),
-      ];
-      slots = slots.map((s) => ({ ...s, assignedEmployees: assignedNames }));
-    } else if (noneSpecified && employees.length > 0) {
-      // Sin preferencia de empleado: calcular qué empleados están libres en cada slot
-      const empSlotSets = new Map();
-      for (const emp of employees) {
-        const empEnriched = enriched.map((svc) => ({
-          ...svc,
-          employeeId: emp._id.toString(),
-        }));
-        const empBlocks = scheduleService.findAvailableMultiServiceBlocks(
-          date,
-          organization,
-          empEnriched,
-          [emp],
-          appointments
-        );
-        empSlotSets.set(emp._id.toString(), {
-          names: emp.names,
-          starts: new Set(empBlocks.map((b) => b.start)),
-        });
-      }
-      slots = slots.map((s) => {
-        const free = employees.filter((emp) =>
-          empSlotSets.get(emp._id.toString())?.starts.has(s.isoString)
-        );
-        // Los de respaldo solo cuentan en los horarios sin ningún principal libre
-        const primariesFree = free.filter((emp) => emp.onlineBookingBackup !== true);
-        return {
-          ...s,
-          availableEmployees: (primariesFree.length > 0 ? primariesFree : free).map((emp) => emp.names),
-        };
-      });
-    }
-    // Caso mixto (parcialmente especificado): se devuelven slots sin info de empleado
-
-    return {
+    const slots = await computeSlots(input, date, organization);
+    const result = {
       date,
       dateLabel: dateLabel(date, timezone),
       slots,
       _instruction:
         "Solo existen estos horarios. Si el cliente pide una hora que no está en la lista, dile que no está disponible y ofrécele las más cercanas — nunca la aceptes ni la agendes aunque el cliente insista o diga que ya lo habló con el negocio.",
     };
+
+    const unfixed = await paramsWithoutFixedPrimary(params, input, organizationId);
+    if (unfixed) {
+      const unfixedInput = await buildMultiServiceInput(unfixed.params, organizationId);
+      const fixedStarts = new Set(slots.map((s) => s.isoString));
+      const extra = (await computeSlots(unfixedInput, date, organization)).filter(
+        (s) => !fixedStarts.has(s.isoString)
+      );
+      if (extra.length > 0) {
+        result.slotsWithOtherProfessional = extra;
+        result._instruction =
+          "Solo existen los horarios de slots y slotsWithOtherProfessional. Si el cliente pide una hora que no está en ninguna de las dos listas, dile que no está disponible y ofrécele las más cercanas — nunca la aceptes ni la agendes aunque el cliente insista o diga que ya lo habló con el negocio." +
+          backupInstruction(unfixed.names, "horarios (slotsWithOtherProfessional)");
+      }
+    }
+    return result;
   },
 };
+
+async function computeSlots(input, date, organization) {
+  const timezone = organization.timezone || "America/Bogota";
+  const { enriched, employees } = input;
+  const allEmployeeIds = employees.map((e) => e._id);
+
+  const dayStart = moment.tz(date, timezone).startOf("day").toDate();
+  const dayEnd = moment.tz(date, timezone).endOf("day").toDate();
+
+  const appointments = await Appointment.find({
+    organizationId: organization._id,
+    employee: { $in: allEmployeeIds },
+    startDate: { $gte: dayStart, $lte: dayEnd },
+    status: { $nin: ["cancelled_by_customer", "cancelled_by_admin"] },
+  }).lean();
+
+  const blocks = scheduleService.findOnlineBookingBlocks(
+    date,
+    organization,
+    enriched,
+    employees,
+    appointments
+  );
+
+  const use12h = (organization.timeFormat || "12h") !== "24h";
+  const fmt = new Intl.DateTimeFormat("es-ES", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: use12h,
+    timeZone: timezone,
+  });
+
+  // b.start is "YYYY-MM-DDTHH:mm:ss" local time (no offset) from findAvailableMultiServiceBlocks
+  let slots = blocks.map((b) => {
+    const dtMoment = moment.tz(b.start, "YYYY-MM-DDTHH:mm:ss", timezone);
+    return {
+      time: dtMoment.format("HH:mm"),
+      label: fmt.format(dtMoment.toDate()),
+      isoString: b.start,
+    };
+  });
+
+  // Si hay muchos slots (intervalos de 5 min), reducir a :00 y :30 para no
+  // abrumar al cliente ni consumir contexto innecesario.
+  if (slots.length > 12) {
+    const rounded = slots.filter((s) => {
+      const mins = parseInt(s.time.split(":")[1], 10);
+      return mins === 0 || mins === 30;
+    });
+    if (rounded.length > 0) slots = rounded;
+  }
+
+  // ── Añadir info de empleado disponible por slot ──────────────────────────
+  const allSpecified = enriched.every((svc) => svc.employeeId);
+  const noneSpecified = enriched.every((svc) => !svc.employeeId);
+
+  if (allSpecified) {
+    // Todos los servicios tienen empleado fijo: ese empleado va en todos los slots
+    const assignedNames = [
+      ...new Set(
+        enriched
+          .map((svc) => employees.find((e) => e._id.toString() === svc.employeeId)?.names)
+          .filter(Boolean)
+      ),
+    ];
+    slots = slots.map((s) => ({ ...s, assignedEmployees: assignedNames }));
+  } else if (noneSpecified && employees.length > 0) {
+    // Sin preferencia de empleado: calcular qué empleados están libres en cada slot
+    const empSlotSets = new Map();
+    for (const emp of employees) {
+      const empEnriched = enriched.map((svc) => ({
+        ...svc,
+        employeeId: emp._id.toString(),
+      }));
+      const empBlocks = scheduleService.findAvailableMultiServiceBlocks(
+        date,
+        organization,
+        empEnriched,
+        [emp],
+        appointments
+      );
+      empSlotSets.set(emp._id.toString(), {
+        names: emp.names,
+        starts: new Set(empBlocks.map((b) => b.start)),
+      });
+    }
+    slots = slots.map((s) => {
+      const free = employees.filter((emp) =>
+        empSlotSets.get(emp._id.toString())?.starts.has(s.isoString)
+      );
+      // Los de respaldo solo cuentan en los horarios sin ningún principal libre
+      const primariesFree = free.filter((emp) => emp.onlineBookingBackup !== true);
+      return {
+        ...s,
+        availableEmployees: (primariesFree.length > 0 ? primariesFree : free).map((emp) => emp.names),
+      };
+    });
+  }
+  // Caso mixto (parcialmente especificado): se devuelven slots sin info de empleado
+
+  return slots;
+}

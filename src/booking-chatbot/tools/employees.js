@@ -108,6 +108,12 @@ export const getEmployeesForService = {
     return {
       success: true,
       serviceLine,
+      // true: el negocio tiene profesionales de respaldo para este servicio y
+      // asigna según disponibilidad. El prompt de reservas lo usa para no fijar
+      // al único principal de la lista (Diana Vargas Studio, dic-2026: con la
+      // política de auto-aprobación el bot fijaba a Daniela y nunca ofrecía los
+      // horarios que cubre Diana).
+      autoAssign: hasBackup,
       employees: employees.map((e) => ({
         id: e._id.toString(),
         name: e.names,
@@ -115,7 +121,7 @@ export const getEmployeesForService = {
       })),
       _instruction:
         (hasBackup
-          ? "El negocio asigna el profesional automáticamente según disponibilidad. No le preguntes al cliente con quién quiere la cita: busca fechas y horarios y prepara la reserva con employeeId null, salvo que el cliente pida por su cuenta a alguien de esta lista. Nunca inventes nombres de profesionales."
+          ? "autoAssign: el negocio asigna el profesional automáticamente según disponibilidad (hay profesionales de apoyo que no aparecen en esta lista). No le preguntes al cliente con quién quiere la cita ni le digas quién lo atenderá antes del resumen: llama get_available_dates, get_available_slots y prepare_reservation con employeeId null, aunque la lista tenga un solo nombre. Solo fija a alguien si el cliente lo pide por su nombre. Nunca inventes nombres de profesionales."
           : "Estos son los ÚNICOS profesionales que atienden este servicio. Nunca menciones otros nombres. Si el cliente pide a alguien que no está en esta lista, dile que esa persona no atiende este servicio y ofrécele los de la lista.") +
         (serviceLine
           ? ` Si todavía no le diste al cliente el precio de este servicio, empieza tu respuesta con esta línea tal cual: ${serviceLine}`
