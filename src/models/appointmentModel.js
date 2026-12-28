@@ -105,6 +105,8 @@ const appointmentModelSchema = new mongoose.Schema(
     // 🔔 Recordatorio al profesional asignado (independiente del recordatorio al cliente arriba)
     employeeReminderSent: { type: Boolean, default: false },
     employeeReminderSentAt: { type: Date, required: false },
+    // 🔔 Hora de inicio ya avisada al administrador (si la cita se mueve, se vuelve a avisar)
+    adminReminderFor: { type: Date, required: false },
     followUpReminderSent: { type: Boolean, default: false },
     // 🔁 Detalle del resultado del recordatorio de seguimiento (ver
     // followUpReminderService.js) — followUpReminderSent sigue siendo el
