@@ -10,6 +10,7 @@ import { getVerticalCatalog, LARGE_DENOMINATION_CURRENCIES } from "../utils/vert
 import { validateTimeRange, validateWeeklyScheduleDays } from "../utils/scheduleValidation.js";
 import { notifyPasswordChanged } from "./accountNoticeService.js";
 import { isValidPlaceId } from "../utils/googleReviews.js";
+import { resolveAdminReminder } from "../utils/adminReminder.js";
 
 // Monedas de denominación grande (sin centavos en la práctica): los precios
 // de ejemplo se multiplican ×1000 para que se vean realistas (ej: $40.000 COP vs $40 USD)
@@ -165,6 +166,7 @@ const organizationService = {
       homeLayout,
       seasonalTheme,
       reminderSettings,
+      adminReminderPreferences,
       paymentMethods,
       requireReservationDeposit,
       reservationDepositPercentage,
@@ -414,6 +416,13 @@ const organizationService = {
         ...organization.reminderSettings,
         ...reminderSettings,
       };
+    }
+
+    if (adminReminderPreferences && typeof adminReminderPreferences === "object") {
+      organization.adminReminderPreferences = resolveAdminReminder({
+        ...(organization.adminReminderPreferences?.toObject?.() ?? organization.adminReminderPreferences),
+        ...adminReminderPreferences,
+      });
     }
 
     if (paymentMethods !== undefined) {

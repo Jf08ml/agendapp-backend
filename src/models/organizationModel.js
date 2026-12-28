@@ -722,6 +722,12 @@ const organizationSchema = new mongoose.Schema({
     metaPixelId: { type: String, trim: true, default: "" }, // Píxel de Meta (Facebook/Instagram Ads), solo dígitos
     tiktokPixelId: { type: String, trim: true, default: "" }, // Píxel de TikTok Ads (ej: C4ABCD1234EFGH5678)
   },
+  // 🔔 Aviso de próximas citas al administrador (push + campana). Se cambia desde la
+  // campana; independiente de reminderSettings, que es el WhatsApp al cliente.
+  adminReminderPreferences: {
+    enabled: { type: Boolean, default: false },
+    hoursBefore: { type: Number, enum: [1, 2, 24], default: 1 },
+  },
   reminderSettings: {
     enabled: {
       type: Boolean,

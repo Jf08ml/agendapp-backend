@@ -132,11 +132,11 @@ const employeeReminderService = {
                   employeeId: appt.employee._id,
                   type: "reminder",
                   status: "unread",
-                  frontendRoute: "/manage-agenda",
+                  frontendRoute: "/gestionar-agenda",
                 }),
                 subscriptionService.sendNotificationToUser(
                   appt.employee._id,
-                  JSON.stringify({ title, message, icon: org.branding?.pwaIcon })
+                  JSON.stringify({ title, message, icon: org.branding?.pwaIcon, url: "/gestionar-agenda" })
                 ),
               ]);
               totalSent += 1;

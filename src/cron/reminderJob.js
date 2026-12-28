@@ -2,6 +2,7 @@ import cron from "node-cron";
 import appointmentService from "../services/appointmentService.js";
 import enrollmentService from "../services/enrollmentService.js";
 import employeeReminderService from "../services/employeeReminderService.js";
+import adminReminderService from "../services/adminReminderService.js";
 import { retryFailedConfirmations } from "../services/confirmationRetryService.js";
 
 /**
@@ -44,6 +45,10 @@ const reminderJob = () => {
       // Recordatorios al profesional asignado (in-app + push, mismo intervalo)
       employeeReminderService.sendEmployeeReminders().catch((e) =>
         console.error("[reminderJob] Error en recordatorios de empleados:", e?.message || e)
+      );
+      // Próximas citas al administrador que lo activó (in-app + push, mismo intervalo)
+      adminReminderService.sendAdminReminders().catch((e) =>
+        console.error("[reminderJob] Error en recordatorios del administrador:", e?.message || e)
       );
     },
     {
